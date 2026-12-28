@@ -52,7 +52,7 @@ Paths that start with `src/`, here and in the code, name files of the Rust build
 - **`.gitignore`:** the `walk` package skips a line it cannot read, as Git does. The Rust build stops with an error.
 - **Requests need `sh`, `dd`, `curl`, and `/dev/fd`.** Semantic checks, `models`, and `auth login` stop before sending anything if one is missing. `curl` applies its own certificates and proxy settings.
 - **`--version`** prints the version without a commit.
-- **Malformed TOML, regexes, and YAML** can be worded differently. YAML that breaks the indentation rules in ways `saphyr` tolerates is an error here. A few rare spellings of tagged and empty keys are judged differently ([#129](https://github.com/dylanfetch/doclint/issues/129)).
+- **Malformed TOML, regexes, and YAML** can be worded differently. YAML that breaks the indentation rules in ways `saphyr` tolerates is an error here. A few rare spellings of tagged and empty keys are judged differently ([#1](https://github.com/dylanfetch/doclint-blood/issues/1)).
 - **A path that the disk refuses to examine** costs only itself its Git hint. The Rust build drops the hint for every missing link of the run.
 - **Two failures in one run**, such as Git and the disk, may be reported in another order: the first one ends the run.
 - **Names that are not UTF-8:** an empty directory with such a name is an error here, and so is such a ROOT or `--file`.
