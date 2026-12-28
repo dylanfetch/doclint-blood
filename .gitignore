@@ -1,3 +1,5 @@
-.blood/
 /doclint
+/.parity/
+.blood/
 .b2-link-*
+__pycache__/

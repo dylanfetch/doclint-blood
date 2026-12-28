@@ -1,13 +1,14 @@
 # doclint in Blood
 
-A port of the Rust crate at the repository root to [Blood](https://blood-lang.org/). The Rust build is the reference: for the same documents and config, both must report the same bytes and exit with the same status. The local gate does not build or test this port.
+[doclint](https://github.com/dylanfetch/doclint), a Markdown linter and typechecker for code repositories and Obsidian vaults, written in [Blood](https://blood-lang.org/). Its README explains the commands and the config, which are the same here.
+
+The Rust build is the reference: for the same documents and config, both must report the same bytes and exit with the same status. This build is experimental, and Blood is still pre-alpha, so use the Rust build for real work.
 
 ## Build and test
 
 You need the Blood 0.0.25 toolchain and Clang 16 or newer.
 
 ```sh
-cd blood
 blood pkg fetch
 blood check && blood test
 blood build -o ./doclint
@@ -15,30 +16,34 @@ blood build -o ./doclint
 
 `blood test` skips code that no test reaches, so it can pass while `blood check` fails. Run both.
 
+`scripts/parity.sh` compares `./doclint` with the Rust build. It downloads and builds the Rust source, runs its command-line tests on the Blood binary, and then runs both binaries on random input. After you port a newer change from the Rust build, raise `REV` in that script.
+
 ## Design
 
 The commands, messages, and output are those of the Rust build. The inside is written for Blood.
 
 - **A rule can only judge.** `rules.lint` is the whole offline linter. Its `needs` name four services: `Sources` reads a document, `Paths` says what a path is, `Ignores` says whether Git ignores one, and `Tasks` runs work in parallel. A rule that opens a file or starts a program does not compile.
-- **One wiring point.** `blood/cli/run.blood` provides the layers that use the disk and Git. Tests provide the `Listed` layers instead, so `blood/rules/lint_tests.blood` lints texts that never touch a disk.
-- **Enums hold the vocabulary.** A variant of `BuiltinRule` carries its tier, scope, and default severity as an attribute, and its comment is the summary users read. `blood/core/derive.blood` builds the rule registry, the config vocabularies, and the schema text from them.
-- **Text is lent.** The helpers in `blood/core/text.blood` and the parts of a `RepoPath` are views. Only what is kept is copied.
-- **The walk is shared out.** Workers list directories side by side and return their files already in path order (`blood/workspace/selection.blood`).
+- **One wiring point.** `cli/run.blood` provides the layers that use the disk and Git. Tests provide the `Listed` layers instead, so `rules/lint_tests.blood` lints texts that never touch a disk.
+- **Enums hold the vocabulary.** A variant of `BuiltinRule` carries its tier, scope, and default severity as an attribute, and its comment is the summary users read. `core/derive.blood` builds the rule registry, the config vocabularies, and the schema text from them.
+- **Text is lent.** The helpers in `core/text.blood` and the parts of a `RepoPath` are views. Only what is kept is copied.
+- **The walk is shared out.** Workers list directories side by side and return their files already in path order (`workspace/selection.blood`).
 - **Git is asked in batches.** The link rules announce their questions, and so do the rules on path references. `Ignores.Git` puts each batch to one `git check-ignore`. Another process answers the few questions that nobody could announce. A run without questions starts none, and no question is asked twice.
 
 ## Layout
 
+Paths that start with `src/`, here and in the code, name files of the Rust build.
+
 | Directory | Namespace | Holds | Rust source |
 | --- | --- | --- | --- |
-| `blood/core/` | `doclint`, `doclint.text` | Findings, paths, enums, and their derivers | `src/diagnostic.rs`, `src/link_url.rs`, `src/rules/mod.rs`, `src/config/enums.rs` |
-| `blood/config/` | `doclint.config` | Config parsing and the compiled policy | `src/config/` |
-| `blood/cmark/` | `doclint.cmark` | CommonMark parser | the parts of `pulldown-cmark` 0.13 that doclint enables |
-| `blood/markdown/` | `doclint.markdown` | Anchors, wikilinks, frontmatter, claims | `src/markdown/` |
-| `blood/git/` | `doclint.git` | The `Ignores` service, diffs, and other `git` runs | `src/git/` |
-| `blood/workspace/` | `doclint.workspace` | The `Sources` and `Paths` services, the walk, the index, and link resolution | `src/workspace/` |
-| `blood/rules/` | `doclint.rules` | The rules and the linter that runs them | `src/rules/` |
-| `blood/semantic/` | `doclint.semantic` | Checks that ask a model | `src/semantic/` |
-| `blood/cli/` | `doclint.cli` | The commands, their reports, baselines, and `--unused-config` | `src/main.rs`, `src/native.rs`, `src/baseline.rs`, `src/unused_config.rs`, `src/init.rs` |
+| `core/` | `doclint`, `doclint.text` | Findings, paths, enums, and their derivers | `src/diagnostic.rs`, `src/link_url.rs`, `src/rules/mod.rs`, `src/config/enums.rs` |
+| `config/` | `doclint.config` | Config parsing and the compiled policy | `src/config/` |
+| `cmark/` | `doclint.cmark` | CommonMark parser | the parts of `pulldown-cmark` 0.13 that doclint enables |
+| `markdown/` | `doclint.markdown` | Anchors, wikilinks, frontmatter, claims | `src/markdown/` |
+| `git/` | `doclint.git` | The `Ignores` service, diffs, and other `git` runs | `src/git/` |
+| `workspace/` | `doclint.workspace` | The `Sources` and `Paths` services, the walk, the index, and link resolution | `src/workspace/` |
+| `rules/` | `doclint.rules` | The rules and the linter that runs them | `src/rules/` |
+| `semantic/` | `doclint.semantic` | Checks that ask a model | `src/semantic/` |
+| `cli/` | `doclint.cli` | The commands, their reports, baselines, and `--unused-config` | `src/main.rs`, `src/native.rs`, `src/baseline.rs`, `src/unused_config.rs`, `src/init.rs` |
 
 ## Known differences
 
@@ -54,7 +59,7 @@ The commands, messages, and output are those of the Rust build. The inside is wr
 
 ## Writing code here
 
-- **Blood first.** Use `std` or one of Blood's packages before writing a helper. `blood/config/glob.blood` is an exception: `walk.Glob` reads a malformed pattern as plain text, and a config error must be reported.
+- **Blood first.** Use `std` or one of Blood's packages before writing a helper. `config/glob.blood` is an exception: `walk.Glob` reads a malformed pattern as plain text, and a config error must be reported.
 - **Same behavior.** Keep messages, remedies, ordering, and identities byte for byte, except for the known differences above.
 - **Ask for the least.** Take the narrowest service that answers the question, not `std.sys.Fs` or `std.sys.Host`. Add an operation to a service only when a rule needs a new question answered.
 - **Lend, then keep.** A function that hands back part of its text takes `view str` and returns `view str`. Write `.to_owned()` where the text is stored: `.clone()` of a lent text is still lent.
@@ -63,4 +68,4 @@ The commands, messages, and output are those of the Rust build. The inside is wr
 - **Names.** Rust `Type::method` becomes `Type.method`, in the namespace of its module. A child namespace does not see its parent's names: write `doclint.RepoPath`. A `priv fn` is visible in its whole namespace, a `priv fn Type.method` only in its file.
 - **`blood lint`** suggests current idioms. Its advice is optional.
 
-Code ported from other projects is listed in `blood/THIRD_PARTY_LICENSES`.
+Code ported from other projects is listed in `THIRD_PARTY_LICENSES`.
