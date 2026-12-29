@@ -102,7 +102,8 @@ pub fn PathIndex.files_matching(ix: PathIndex, wanted: doclint.RepoPath -> bool)
 /// that may hold nothing but unresolved links has them examined again, and the lookup fails
 /// when that is still impossible.
 pub fn PathIndex.directories_matching(ix: PathIndex, wanted: doclint.RepoPath -> bool) -> Vec<doclint.RepoPath> needs { Paths } fails { WorkspaceError } {
-    let dirs: Vec<doclint.RepoPath> = [dir.clone() for dir in directories_of(ix.files).to_vec_cloned() if wanted(dir)]
+    let dirs = directories_of(ix.files).to_vec_cloned()
+    dirs.retain(wanted)
     for link in ix.unresolved {
         let uncertain: Vec<doclint.RepoPath> = []
         for dir in directories_of([link.clone()]).to_vec_cloned() {

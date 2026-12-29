@@ -8,7 +8,7 @@ priv fn event_rows(source: str) -> str {
         let name: str = match e.kind {
             .Start(t) => "+${tag_name(p, t)}",
             .End(t) => "-${tag_name(p, t)}",
-            .Text { .. } => "text",
+            .Text => "text",
             .Code(_) => "code",
             .Html => "html",
             .InlineHtml => "inline-html",

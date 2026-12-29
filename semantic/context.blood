@@ -41,11 +41,11 @@ pub fn Input.state(in_: Input, docs: Vec<doclint.workspace.LoadedDoc>) -> str {
 /// cached decisions of that mode.
 pub fn Input.instructions(in_: Input) -> str {
     match in_ {
-        .Doc { .. } => "The state is a JSON object. Judge the Markdown document in `document` against the criteria.",
-        .Diff { .. } => "The state is a JSON object. Judge the change that the unified diff hunk in `patch` makes to the Markdown document at `path` against the criteria.",
-        .LinkedPair { .. } => "The state is a JSON object. The Markdown document in `source` links to the document in `linked`. Judge the pair against the criteria.",
-        .SharedEntityPair { .. } => "The state is a JSON object. Both Markdown documents in `documents` hold the same value of the frontmatter field named by `entity_field`. Judge the pair against the criteria.",
-        .ClaimCitation { .. } => "The state is a JSON object. `claim` is one paragraph or list item of the Markdown document at `path`, and it cites the document in `cited`. Judge the claim against the cited document and the criteria.",
+        .Doc => "The state is a JSON object. Judge the Markdown document in `document` against the criteria.",
+        .Diff => "The state is a JSON object. Judge the change that the unified diff hunk in `patch` makes to the Markdown document at `path` against the criteria.",
+        .LinkedPair => "The state is a JSON object. The Markdown document in `source` links to the document in `linked`. Judge the pair against the criteria.",
+        .SharedEntityPair => "The state is a JSON object. Both Markdown documents in `documents` hold the same value of the frontmatter field named by `entity_field`. Judge the pair against the criteria.",
+        .ClaimCitation => "The state is a JSON object. `claim` is one paragraph or list item of the Markdown document at `path`, and it cites the document in `cited`. Judge the claim against the cited document and the criteria.",
     }
 }
 
@@ -62,22 +62,6 @@ pub struct Item {
     pub input: Input
 }
 
-/// First line of `text`, cut to 60 characters, with `…` when anything was left out.
-pub fn excerpt(text: str) -> str {
-    let shown = ""
-    let count: u64 = 0
-    let i: u64 = 0
-    while i < text.len() && count < 60 {
-        if text.byte(i) == '\n' || std.text.matches_at(text, i, "\r\n") { break }
-        let d = std.text.decode_char(text, i)
-        shown.push_scalar(d.c)
-        i += d.len
-        count += 1
-    }
-    if shown.len() < text.len() { shown.push("…") }
-    shown
-}
-
 /// The range header of a hunk, without the section text Git appends to it.
 priv fn hunk_header(patch: view str) -> view str {
     let line = doclint.text.cut(patch, 0, doclint.text.find(patch, "\n") ?? patch.len())
@@ -89,14 +73,14 @@ priv fn hunk_header(patch: view str) -> view str {
 /// Finding for an item the model judged defective.
 pub fn Item.finding(item: Item, rule: doclint.config.SemanticRule, docs: Vec<doclint.workspace.LoadedDoc>) -> doclint.Finding {
     let (subject, fix): (str, str) = match item.input {
-        .Doc { .. } => ("this document", "Revise the document"),
+        .Doc => ("this document", "Revise the document"),
         .Diff { comparison, patch, .. } => ("the $comparison change `${hunk_header(patch)}`", "Amend the change"),
         .LinkedPair { linked, .. } =>
             ("this document and the linked `${docs[linked].path.as_str()}`", "Reconcile the two documents"),
         .SharedEntityPair { entity_field, .. } =>
             ("this document and `${item.subject}`, which share `$entity_field`,", "Reconcile the two documents"),
         .ClaimCitation { doc, claim, cited } =>
-            ("the claim `${excerpt(docs[doc].source[claim.from..claim.to])}` citing `${docs[cited].path.as_str()}`", "Correct the claim or its citation"),
+            ("the claim `${doclint.text.excerpt(docs[doc].source[claim.from..claim.to])}` citing `${docs[cited].path.as_str()}`", "Correct the claim or its citation"),
     }
     doclint.Finding {
         code: .Custom(rule.header.id.clone()),
@@ -131,7 +115,7 @@ pub fn assemble(root: str, policy: doclint.config.CompiledPolicy, ix: doclint.wo
         }
         if !changed.is_empty() {
             hunks = try { doclint.git.GitContext.require(root)?.diff_hunks(base, changed)? } catch {
-                e => { fail doclint.workspace.WorkspaceError.Git(e) },
+                e => { fail .Git(e) },
             }
         }
     }
@@ -157,11 +141,11 @@ pub fn assemble(root: str, policy: doclint.config.CompiledPolicy, ix: doclint.wo
                 .Diff => {
                     if hunks.get_view(docs.docs[i].path) is .Some(changes) { items.append_move(diff_items(r, i, changes)) }
                 },
-                .LinkedPair { .. } | .ClaimCitation { .. } => {
+                .LinkedPair | .ClaimCitation => {
                     let peers = doclint.workspace.semantic_peers(ix, policy, docs.docs[i], rule.context)
                     items.append_move(peer_items(docs, r, mode, i, peers))
                 },
-                .SharedEntityPair { .. } => {},
+                .SharedEntityPair => {},
             }
         }
     }

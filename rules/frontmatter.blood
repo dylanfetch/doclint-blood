@@ -13,7 +13,7 @@ priv fn check_frontmatter(v: Visit, mut out: Vec<doclint.Finding>) {
             .Absent => check_fields(v, schema, none, runs(v, .Fmt002), mut out),
             // Invalid YAML is `FMT001` alone: with no entries to read, every required field would
             // be reported as a second, misleading defect.
-            .Invalid { .. } => check_fields(v, schema, none, false, mut out),
+            .Invalid => check_fields(v, schema, none, false, mut out),
         }
     }
     if runs(v, .Knd001) { required_headings(kind, v.doc, mut out) }
@@ -68,7 +68,7 @@ priv fn frontmatter_block(v: Visit, mut out: Vec<doclint.Finding>) {
         let remedy = if required.is_empty() {
             "start the file with a `---` line, the fields, and a closing `---` line"
         } else {
-            "start the file with a `---` block that sets ${code_list(required)}"
+            "start the file with a `---` block that sets ${doclint.config.code_list(required)}"
         }
         out.push(builtin(
             .Fmt001, v.doc.path, .Document, .Document,
@@ -99,31 +99,9 @@ priv fn scalar_text(v: doclint.markdown.FrontmatterValue) -> Option<str> {
         .String(s) => .Some(s.clone()),
         .Bool(b) => .Some(if b { "true" } else { "false" }),
         .Int(n) => .Some("$n"),
-        .Float(x) => .Some(plain_float(x)),
+        .Float(x) => .Some(doclint.text.plain_float(x)),
         _ => .None,
     }
-}
-
-/// Rust's `f64::to_string`: the shortest digits that read back, never in scientific notation.
-priv fn plain_float(x: f64) -> str {
-    let shown = ""
-    shown.push_f64_shortest(x)
-    let (mantissa, exponent) = doclint.text.split_once(shown, "e") ?? (shown, "0")
-    let (sign, digits) = if mantissa.starts_with("-") { ("-", doclint.text.tail(mantissa, 1)) } else { ("", mantissa) }
-    if digits == "NaN" { return "NaN" }
-    if digits == "inf" { return "${sign}inf" }
-    let (whole, part) = doclint.text.split_once(digits, ".") ?? (digits, "")
-    let frac: view str = if part == "0" { "" } else { part }
-    let shift = std.num.parse_i64(exponent) ?? 0
-    let run = "$whole$frac"
-    let point = whole.len().to_i64() + shift
-    let size = run.len().to_i64()
-    if point <= 0 {
-        let zeros = std.text.repeat("0", (0 - point).to_u64())
-        return "${sign}0.$zeros$run"
-    }
-    if point >= size { return "$sign$run${std.text.repeat("0", (point - size).to_u64())}" }
-    "$sign${doclint.text.cut(run, 0, point.to_u64())}.${doclint.text.tail(run, point.to_u64())}"
 }
 
 /// A finding about one frontmatter field: the rule's registry severity, unless the spec of the
@@ -210,7 +188,7 @@ priv fn check_entry(e: doclint.markdown.FrontmatterEntry, name: str, spec: docli
             return
         }
         for raw in list.split(",") {
-            let item = trimmed(raw)
+            let item = doclint.text.trim(raw)
             if item.is_empty() {
                 out.push(entry_finding(e, name, spec, file, e.line, "has an empty comma-separated item", "remove the stray comma, or fill in the item"))
             } else {
@@ -251,9 +229,9 @@ priv fn check_scalar(e: doclint.markdown.FrontmatterEntry, name: str, spec: docl
         if !allowed.contains(shown) {
             let close = nearest(shown, allowed)
             let remedy = if close.is_empty() {
-                "use one of ${code_list(allowed)}"
+                "use one of ${doclint.config.code_list(allowed)}"
             } else {
-                "did you mean `${close[0]}`? allowed: ${code_list(allowed)}"
+                "did you mean `${close[0]}`? allowed: ${doclint.config.code_list(allowed)}"
             }
             out.push(entry_finding(e, name, spec, file, line, "has the value `$shown`, which its `enum` excludes", remedy))
         }
@@ -393,7 +371,7 @@ priv fn date_prefix(
 /// `KND001`: every required heading text must be the text of some heading.
 priv fn required_headings(kind: doclint.config.Kind, doc: doclint.workspace.LoadedDoc, mut out: Vec<doclint.Finding>) {
     for required in kind.required_headings {
-        let wanted = trimmed(required)
+        let wanted = doclint.text.trim(required)
         let found = false
         let visible: Vec<str> = []
         for h in doc.parsed.headings {

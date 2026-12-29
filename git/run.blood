@@ -136,7 +136,8 @@ priv fn run(cwd: str, args: Vec<str>, input: Option<std.bytes.Bytes>, accepted: 
     if ran.unwritten is .Some(why) {
         fail GitError { message: "cannot write to `git ${std.text.join(args, " ")}`: $why" }
     }
-    ran.stdout.clone()
+    let Ran { stdout, .. } = move ran
+    stdout
 }
 
 /// Non-empty NUL-terminated records of `-z` output, as byte ranges.

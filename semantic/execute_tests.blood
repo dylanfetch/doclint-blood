@@ -171,7 +171,7 @@ test "a decision that cannot be cached is kept and ends the run without resendin
 
 test "execution flags are validated without echoing them" {
     let local = Setup.from_flags("local/paid", .Some("0.01"), .Some("http://LOCALHOST:8080/"))?
-    assert local.endpoint.origin() == "http://localhost:8080" && local.cap == usd("0.01")
+    assert local.endpoint.origin == "http://localhost:8080" && local.cap == usd("0.01")
     let plain = Setup.from_flags("local/paid", .None, .None)?
     assert plain.endpoint == Endpoint.openrouter() && plain.cap.is_zero()
     for cap in ["0.0000000000001", "-1", "1e30", "ten"] {

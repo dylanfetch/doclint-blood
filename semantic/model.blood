@@ -35,11 +35,7 @@ pub struct ModelId { priv raw: str }
 
 /// Printable ASCII without spaces, at least one byte.
 pub fn is_graphic(s: str) -> bool {
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b <= 32 || b >= 127 { return false }
-    }
-    !s.is_empty()
+    !s.is_empty() && std.text.skip_bytes(s, 0, { b => b > ' ' && b < 127 }) == s.len()
 }
 
 pub fn ModelId.parse(id: str) -> ModelId fails { ModelRejection } {
@@ -52,12 +48,8 @@ pub fn ModelId.parse(id: str) -> ModelId fails { ModelRejection } {
         for n in blocked_namespaces() { if parts.0 == n { fail .Blocked(n.clone()) } }
     }
     // One delimiter between tokens, so a marker matches a run of whole tokens.
-    let tokens = "-"
-    for i in 0..lower.len() {
-        let b = lower.byte(i)
-        tokens.push_byte(if b == '/' || b == ':' || b == '_' || b == '.' { '-' } else { b })
-    }
-    tokens.push("-")
+    let tokens = "-$lower-"
+    for delimiter in ["/", ":", "_", "."] { tokens = tokens.replace(delimiter, "-") }
     for m in blocked_markers() { if tokens.contains("-$m-") { fail .Blocked(m.clone()) } }
     ModelId { raw: id.clone() }
 }
@@ -91,7 +83,6 @@ pub enum EndpointKind { OpenRouter, Remote, Loopback }
 pub struct Endpoint { priv origin: str, priv kind: EndpointKind }
 
 pub fn Endpoint.openrouter() -> Endpoint { Endpoint { origin: "https://openrouter.ai", kind: .OpenRouter } }
-pub fn Endpoint.origin(e: Endpoint) -> view str { e.origin }
 pub fn Endpoint.kind(e: Endpoint) -> EndpointKind { e.kind }
 /// Absolute URL of a fixed route that starts with `/`.
 pub fn Endpoint.url(e: Endpoint, route: str) -> str { "${e.origin}$route" }
@@ -219,7 +210,7 @@ pub fn Score.new(value: f64) -> Option<Score> {
 pub fn Score.get(s: Score) -> f64 { s.value }
 /// Decision boundary shared by `check --semantic` and `lint-rubric`: one half is the defect.
 pub fn Score.is_defect(s: Score) -> bool { s.value >= 0.5 }
-pub fn Score.text(s: Score) -> str { plain_f64(s.value) }
+pub fn Score.text(s: Score) -> str { doclint.text.plain_float(s.value) }
 
 /// Version tag hashed into every key; change it whenever the hashed fields or the wire payload
 /// change meaning.
@@ -239,14 +230,7 @@ pub fn digest(fields: Vec<str>) -> str {
 }
 
 /// Whether `s` is a digest as `digest` prints it.
-pub fn is_digest(s: str) -> bool {
-    if s.len() != 64 { return false }
-    for i in 0..64 {
-        let b = s.byte(i)
-        if !(std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f')) { return false }
-    }
-    true
-}
+pub fn is_digest(s: str) -> bool { s.len() == 64 && std.enc.is_lower_hex(s) }
 
 /// One binary defect question about one assembled state, ready to replay or dispatch.
 pub struct DecisionRequest {

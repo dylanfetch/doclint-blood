@@ -130,3 +130,9 @@ test "findings do not depend on how workers share the documents" {
         for _ in 0..5 { assert lint_texts("", files, [])? == once }
     }
 }
+
+test "a skipped term matches in any case, final sigma included" {
+    let p = doclint.config.compile("[[rules.vocabulary]]\nid = 'v'\nskip = ['ΟΔΟΣ']\nterms = [{ prefer = 'ΟΔΟΣ', avoid = ['way'] }]\n", ".")?
+    let .Vocabulary(rule) = p.custom_rules[0] else { assert false; return }
+    assert is_skipped(rule, "ΟΔΟΣ") && is_skipped(rule, "οδος") && !is_skipped(rule, "way")
+}

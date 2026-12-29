@@ -8,15 +8,15 @@ priv fn at(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0 } }
 
 /// ASCII whitespace, line breaks included.
 @inline
-priv fn is_ws(c: u8) -> bool { (c >= 9 && c <= 13) || c == ' ' }
+priv fn is_ws(c: u8) -> bool { (c >= '\t' && c <= '\r') || c == ' ' }
 
 /// ASCII whitespace except line breaks.
 @inline
-priv fn is_blank_byte(c: u8) -> bool { c == '\t' || c == 11 || c == 12 || c == ' ' }
+priv fn is_blank_byte(c: u8) -> bool { c == '\t' || c == '\u{b}' || c == '\u{c}' || c == ' ' }
 
 @inline
 priv fn is_punct(c: u8) -> bool {
-    (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+    (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~')
 }
 
 priv fn skip_blanks(b: [u8], from: u64) -> u64 {
@@ -522,7 +522,7 @@ priv fn scan_uri(b: [u8], from: u64) -> Option<u64> {
 }
 
 priv fn is_email_byte(c: u8) -> bool {
-    std.text.is_ascii_alnum(c) || (c >= 33 && c <= 47 && c != '"' && c != '(' && c != ')' && c != ',')
+    std.text.is_ascii_alnum(c) || (c >= '!' && c <= '/' && c != '"' && c != '(' && c != ')' && c != ',')
         || c == '=' || c == '?' || (c >= '^' && c <= '`') || (c >= '{' && c <= '~')
 }
 

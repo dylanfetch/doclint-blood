@@ -105,7 +105,7 @@ pub fn Names.close(move n: Names) {
 
 /// Every stem close to `wanted`, whatever files have it.
 priv fn Names.close_to(n: Names, wanted: str) -> Vec<Close> {
-    let lower = lowercase(wanted)
+    let lower = doclint.markdown.lowercase(wanted)
     if n.memo.with({ mut m => m.close.get_cloned(lower) }) is .Some(found) { return found }
     let want = scalars(lower)
     let shape = outline_of(want)
@@ -132,7 +132,7 @@ priv fn new_stem_pool(files: [doclint.RepoPath], from: u64, to: u64) -> StemPool
         let (stem, suffix) = doclint.split_name(files[file].file_name())
         let (ext, is_new_ext) = intern(mut ext_at, suffix)
         if is_new_ext { out.exts.push(suffix.to_owned()) }
-        let lower = lowercase(stem)
+        let lower = doclint.markdown.lowercase(stem)
         let (at, is_new) = intern(mut stem_at, lower)
         if is_new {
             let letters = scalars(lower)

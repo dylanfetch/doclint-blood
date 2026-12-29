@@ -72,12 +72,12 @@ test "only scalars that are not blank name an entity" {
 }
 
 test "excerpts stay on one short line" {
-    assert excerpt("TODO") == "TODO" && excerpt("first\nsecond") == "first…" && excerpt("first\r\nsecond") == "first…"
+    assert doclint.text.excerpt("TODO") == "TODO" && doclint.text.excerpt("first\nsecond") == "first…" && doclint.text.excerpt("first\r\nsecond") == "first…"
     let long = ""
     let want = ""
     for i in 0..80u64 {
         long.push("é")
         if i < 60 { want.push("é") }
     }
-    assert excerpt(long) == "$want…"
+    assert doclint.text.excerpt(long) == "$want…"
 }

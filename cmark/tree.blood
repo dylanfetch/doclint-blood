@@ -144,8 +144,8 @@ priv fn in_table(t: Tree) -> bool {
 
 priv fn is_candidate(body: Body) -> bool {
     match body {
-        .MaybeEmphasis { .. } => true,
-        .MaybeCode { .. } => true,
+        .MaybeEmphasis => true,
+        .MaybeCode => true,
         .MaybeHtml => true,
         .MaybeLinkOpen => true,
         .MaybeLinkClose(_) => true,

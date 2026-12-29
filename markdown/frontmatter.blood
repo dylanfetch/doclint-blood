@@ -278,9 +278,7 @@ priv fn decimal(text: str) -> Option<i64> {
 }
 
 priv fn digits_end(text: str, from: u64) -> u64 {
-    let i = from
-    while i < text.len() && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
-    i
+    std.text.skip_bytes(text, from, std.text.is_ascii_digit)
 }
 
 priv fn float(text: str) -> Option<f64> {

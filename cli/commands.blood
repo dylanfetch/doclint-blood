@@ -42,7 +42,7 @@ pub enum Command {
     Auth { action: AuthCommand }
 }
 
-@derive(cli.Command)
+@derive(cli.Command, Copy)
 pub enum AuthCommand {
     @cli.Command(help: "Authenticate with OpenRouter via browser OAuth PKCE and store the API key locally")
     Login {

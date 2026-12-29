@@ -17,17 +17,10 @@ pub fn scheme_of(destination: view str) -> Option<(str, view str)> {
     .Some((text.ascii_lower(destination[..at]), text.tail(destination, at + 1)))
 }
 
-priv fn hex_digit(b: u8) -> Option<u8> {
-    if b >= '0' && b <= '9' { return .Some(b - '0') }
-    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
-    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
-    .None
-}
-
 priv fn escape_at(raw: str, at: u64) -> Option<u8> {
     if at + 2 >= raw.len() { return .None }
-    let .Some(hi) = hex_digit(raw.byte(at + 1)) else { return .None }
-    let .Some(lo) = hex_digit(raw.byte(at + 2)) else { return .None }
+    let .Some(hi) = std.enc.hex_nibble(raw.byte(at + 1)) else { return .None }
+    let .Some(lo) = std.enc.hex_nibble(raw.byte(at + 2)) else { return .None }
     .Some(hi * 16 + lo)
 }
 
@@ -150,9 +143,7 @@ priv fn assemble(authority: str, segments: Vec<str>) -> FileAddress {
     for i in 0..all.len() {
         path.push("/")
         if local && i == 0 && is_drive(all[i]) {
-            let b = all[i].byte(0)
-            path.push_byte(if b >= 'a' { b - 32 } else { b })
-            path.push(":")
+            path.push(std.text.ascii_upper_str(all[i]))
         } else {
             path.push(all[i])
         }

@@ -30,21 +30,15 @@ pub fn GitContext.discover(root: str) -> Option<GitContext> needs { std.sys.Proc
 /// Like `discover`, for a query that cannot be answered without a repository.
 pub fn GitContext.require(root: str) -> GitContext needs { std.sys.Process, std.sys.Fs } fails { GitError } {
     let .Some(git) = GitContext.discover(root)? else { fail not_a_work_tree(root) }
-    git.clone()
+    git
 }
 
 priv fn trim_line_end(s: str) -> str {
-    let end = s.len()
-    while end > 0 && (s.byte(end - 1) == '\n' || s.byte(end - 1) == '\r') { end -= 1 }
-    doclint.text.cut(s, 0, end)
+    doclint.text.cut(s, 0, std.text.rskip_bytes(s, s.len()) { b => b == '\n' || b == '\r' })
 }
 
 priv fn is_object_id(id: str) -> bool {
-    for i in 0..id.len() {
-        let b = id.byte(i)
-        if !(std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false }
-    }
-    id.len() >= 40
+    id.len() >= 40 && std.text.skip_bytes(id, 0, std.text.is_ascii_hexdigit) == id.len()
 }
 
 /// `<commit>...HEAD` for a validated `base`, so later commands never see caller-controlled text.
@@ -150,7 +144,7 @@ priv fn gitlinks(root: str) -> std.BTreeSet<doclint.RepoPath> needs { std.sys.Pr
 /// Whether the parent directories of `path`, or `path` itself with `include_self`, hold a
 /// symbolic link on disk. They are inspected from the lint root outward, so a link is
 /// recognized before descending through it into a target that may be unreadable.
-priv fn is_beyond_symlink(root: str, path: doclint.RepoPath, include_self: bool, mut known: std.Map<str, bool>) -> bool needs { std.sys.Fs } fails { GitError } {
+priv fn is_beyond_symlink(root: str, path: doclint.RepoPath, include_self: bool, mut known: Map<str, bool>) -> bool needs { std.sys.Fs } fails { GitError } {
     let raw = path.as_str()
     for i in 0..raw.len() + 1 {
         if i < raw.len() && raw.byte(i) != '/' { continue }

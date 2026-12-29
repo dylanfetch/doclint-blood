@@ -130,7 +130,7 @@ test "registries compare paths or stems and know dead entries" {
     assert leads_nowhere(.Repo { target: .Missing(at_path("x")), trailing_slash: false, fragment: .None })
     assert leads_nowhere(.Repo { target: .Generated(at_path("x")), trailing_slash: false, fragment: .None })
     assert !leads_nowhere(.External { scheme: "https" }) && leads_nowhere(.MalformedUrl)
-    let dirs: Vec<str> = [path_text(d) for d in directories_of(at_paths(["a/b/c.md", "a/d.md", "top.md"]))]
+    let dirs: Vec<str> = [path_text(d) for d in doclint.workspace.directories_of(at_paths(["a/b/c.md", "a/d.md", "top.md"])).to_vec_cloned()]
     assert dirs == ["a", "a/b"]
 }
 

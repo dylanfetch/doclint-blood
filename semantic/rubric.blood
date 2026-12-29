@@ -104,8 +104,6 @@ priv fn counts_for(item: Item, docs: Vec<doclint.workspace.LoadedDoc>, path: doc
 /// Every case must give the rule at least one item, or its label could never be observed.
 pub fn check_items(cases: std.BTreeMap<doclint.RepoPath, RubricVerdict>, mode: doclint.SemanticMode, docs: Vec<doclint.workspace.LoadedDoc>, items: Vec<Item>) fails { RubricError } {
     for path in cases.keys_cloned() {
-        let some = false
-        for item in items { if counts_for(item, docs, path) { some = true } }
-        if !some { fail .NoItems { path: path.clone(), mode } }
+        if !items.any({ item => counts_for(item, docs, path) }) { fail .NoItems { path: path.clone(), mode } }
     }
 }

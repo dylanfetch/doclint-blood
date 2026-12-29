@@ -8,9 +8,9 @@ test "floats print as Rust's Display and as serde_json" {
         (0.0000001, "0.0000001", "1e-7"), (0.00000015, "0.00000015", "1.5e-7"),
         (0.1 + 0.2, "0.30000000000000004", "0.30000000000000004"), (0.000123456, "0.000123456", "0.000123456"),
     ]
-    for r in rows { assert (plain_f64(r.0), json_f64(r.0)) == (r.1.clone(), r.2.clone()) }
+    for r in rows { assert (doclint.text.plain_float(r.0), json_f64(r.0)) == (r.1.clone(), r.2.clone()) }
     assert json_f64(1e16) == "1e+16" && json_f64(1e15) == "1000000000000000.0" && json_f64(100.0) == "100.0"
-    assert json_f64(1.8446744073709552e19) == "1.8446744073709552e+19" && plain_f64(1234.5) == "1234.5"
+    assert json_f64(1.8446744073709552e19) == "1.8446744073709552e+19" && doclint.text.plain_float(1234.5) == "1234.5"
 }
 
 priv fn bits_of(token: str) -> u64 {

@@ -85,7 +85,7 @@ priv fn next_space(s: str, from: u64, end: u64) -> u64 {
     let i = from
     while i < end {
         let d = std.text.decode_char(s, i)
-        if doclint.text.is_space(d.c) { return i }
+        if std.text.is_whitespace(d.c) { return i }
         i += d.len
     }
     end
@@ -113,7 +113,7 @@ priv fn attribute_value(s: str, from: u64, end: u64, heading: bool) -> Option<(d
     let i = from
     while i < end {
         let d = std.text.decode_char(s, i)
-        if doclint.text.is_space(d.c) || d.c == '>' { break }
+        if std.text.is_whitespace(d.c) || d.c == '>' { break }
         if d.c == '"' || d.c == '\'' || d.c == '=' || d.c == '<' || d.c == '`' || (heading && d.c == '}') { return .None }
         i += d.len
     }
@@ -189,12 +189,10 @@ priv struct OpeningTag {
     attributes: Vec<TagAttribute>
 }
 
-priv fn is_tag_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 }
+priv fn is_tag_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u{c}' }
 
 priv fn skip_tag_blanks(s: str, from: u64) -> u64 {
-    let i = from
-    while i < s.len() && is_tag_space(s.byte(i)) { i += 1 }
-    i
+    std.text.skip_bytes(s, from, is_tag_space)
 }
 
 /// Reads the opening tag whose `<` ends at `from`. A `>` in a quoted value does not end it.

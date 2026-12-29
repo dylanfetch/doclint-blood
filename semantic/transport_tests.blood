@@ -4,7 +4,7 @@ namespace doclint.semantic
 
 /// Accepts one connection, reads one request, writes `reply`, and returns the request.
 priv fn serve_one(listener: std.os.Fd, reply: str) -> str needs { std.sys.Net } {
-    let fd = std.sys.Net.accept(listener) catch { _ => { return "" } }
+    let fd = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => { return "" } }
     let got = std.bytes.Bytes.new()
     loop {
         let text = std.text.from_utf8_lossy(got)
@@ -51,7 +51,7 @@ test "an exchange keeps its bytes and classifies its failures" {
     }
 }
 
-priv fn check_exchanges() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn check_exchanges() needs { std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let ok = http("200 OK", "content-length: 5\r\nconnection: close\r\n", "hello")
     let (got, request) = round_trip("/a?b=c", .None, .None, ok, 100)?
     assert got == .Ok("hello") && request.starts_with("GET /a?b=c HTTP/1.1\r\n")
@@ -89,7 +89,7 @@ priv fn check_exchanges() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.
     }
 }
 
-priv fn check_requests() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn check_requests() needs { std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let ok = http("200 OK", "content-length: 0\r\nconnection: close\r\n", "")
     let (_, request) = round_trip("/", .Some("{}"), .Some("sk-\"key\\"), ok, 5)?
     assert request.contains("\r\nAuthorization: Bearer sk-\"key\\\r\n")

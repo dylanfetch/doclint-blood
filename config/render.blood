@@ -15,13 +15,6 @@ priv fn find_section(all: Vec<Section>, name: str) -> u64 fails { UnknownSection
     fail UnknownSection { message: "unknown schema section `$name`; expected one of: ${std.text.join(names, ", ")}" }
 }
 
-/// Text padded with spaces to `width` bytes.
-pub fn pad(s: str, width: u64) -> str {
-    let out = s.clone()
-    for _ in s.len()..std.num.max(width, s.len()) { out.push(" ") }
-    out
-}
-
 pub fn schema_text(view: SchemaView) -> str fails { UnknownSection } {
     let all = sections()
     let out = ""
@@ -34,7 +27,7 @@ pub fn schema_text(view: SchemaView) -> str fails { UnknownSection } {
             let width: u64 = 0
             for s in all { width = std.num.max(width, s.name.len()) }
             out.push("doclint.toml sections:\n\n")
-            for s in all { out.push("  ${pad(s.name, width)}  ${s.summary}\n") }
+            for s in all { out.push("  ${doclint.text.pad(s.name, width)}  ${s.summary}\n") }
             out.push("\nRun `doclint schema <section>` for a section's keys and an example,\n`doclint schema --all` for every section's keys and examples,\nor `doclint schema --format json` for the JSON Schema of every section at once.\n")
         }
         .All => {

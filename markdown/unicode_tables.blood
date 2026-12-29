@@ -1,4 +1,4 @@
-/// Generated Unicode 18 tables for heading slugs, checked against Rust's `char` methods and the
+/// Generated Unicode 18 tables for heading slugs and lowercasing, checked against Rust's `char` methods and the
 /// `unicode-normalization` crate.
 namespace doclint.markdown
 

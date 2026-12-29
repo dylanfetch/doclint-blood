@@ -115,7 +115,7 @@ priv fn all_candidates(run: Run, missing: doclint.RepoPath, kind: CandidateKind,
 /// reference that may be missing leaves them out.
 priv fn suggestable_names(policy: doclint.config.CompiledPolicy, ix: doclint.workspace.PathIndex, docs: doclint.workspace.LoadedDocs) -> Names needs { std.tasks.Tasks } {
     let is_needed = policy.custom_rules.any({ r => r is .PathRefs(_) })
-        || docs.docs.any({ doc => doc.links.any({ link => link.outcome is .WikiUnresolved { .. } || repo_target(link.outcome) is .Some(.Missing(_)) }) })
+        || docs.docs.any({ doc => doc.links.any({ link => link.outcome is .WikiUnresolved || repo_target(link.outcome) is .Some(.Missing(_)) }) })
     Names.new(if is_needed { ix.files[..] } else { ix.files[..0] })
 }
 
@@ -126,7 +126,7 @@ priv fn first_names(files: Vec<doclint.RepoPath>, ranked: Vec<u64>) -> Vec<str> 
 
 /// Remedy for a `reference` to a file that exists elsewhere under its own name.
 priv fn exists_elsewhere(missing: doclint.RepoPath, names: Vec<str>, reference: str) -> str {
-    "`${missing.file_name()}` exists at ${code_list(names)}; update the $reference to point there"
+    "`${missing.file_name()}` exists at ${doclint.config.code_list(names)}; update the $reference to point there"
 }
 
-priv fn did_you_mean(names: Vec<str>) -> str { "did you mean ${code_list(names)}?" }
+priv fn did_you_mean(names: Vec<str>) -> str { "did you mean ${doclint.config.code_list(names)}?" }

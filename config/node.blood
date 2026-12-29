@@ -222,10 +222,10 @@ priv fn struct_name(section: str) -> str {
 }
 
 /// Declaration order of the facts keys in the parser, which differs from the documented order.
-const FACTS_ORDER: [str; 10] = [
+priv const FACTS_ORDER: [str; 9] = [
     "foreign_key", "require_links_to", "forbid_links_to", "allow_links_to",
     "forbid_target_frontmatter", "target_replacement_field", "require_inbound_from",
-    "date_order", "date_within_linked", "",
+    "date_order", "date_within_linked",
 ]
 
 priv fn key_names(s: Section) -> Vec<str> {
@@ -234,7 +234,7 @@ priv fn key_names(s: Section) -> Vec<str> {
         if s.name == "rules.facts" && out.len() >= 7 { break }
         out.push(k.name.clone())
     }
-    if s.name == "rules.facts" { for n in FACTS_ORDER { if !n.is_empty() { out.push(n.clone()) } } }
+    if s.name == "rules.facts" { for n in FACTS_ORDER { out.push(n.clone()) } }
     out
 }
 
