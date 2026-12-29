@@ -11,9 +11,7 @@ priv const EXCEPTION_FORM: str = "`<!-- doclint-disable-next-line RULE-ID -- rea
 /// `findings` must hold every deterministic finding of the run: an exception that matches none of
 /// them is reported as unused. A document that is no target gets its exceptions applied only.
 priv fn apply_exceptions(policy: doclint.config.CompiledPolicy, docs: doclint.workspace.LoadedDocs, move findings: Vec<doclint.Finding>) -> (Vec<doclint.Finding>, u64) {
-    let any = false
-    for doc in docs.docs { if !doc.exceptions.is_empty() { any = true } }
-    if !any { return (findings, 0) }
+    if docs.docs.all({ doc => doc.exceptions.is_empty() }) { return (findings, 0) }
 
     let left: Vec<doclint.Finding> = []
     let excused: u64 = 0

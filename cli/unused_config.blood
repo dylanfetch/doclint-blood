@@ -310,7 +310,7 @@ priv fn Reader.wants(r: Reader, policy: doclint.config.CompiledPolicy, file: doc
     match policy.custom_rules[r.rule] {
         .Registry(rule) => {
             if rule.is_index(file) { return true }
-            if rule.source is .File { .. } { return owes(rule, r.indexes, file) }
+            if rule.source is .File { return owes(rule, r.indexes, file) }
             let next = file.parent()
             while next is .Some(dir) {
                 if owes(rule, r.indexes, dir) { return true }

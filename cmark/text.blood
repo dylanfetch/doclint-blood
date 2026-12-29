@@ -2,19 +2,8 @@
 /// `linklabel.rs`).
 namespace doclint.cmark
 
-/// Index of the inclusive range that holds `c` in a list of first and last scalars.
-priv fn in_ranges(table: [u32], c: u32) -> bool {
-    let lo: u64 = 0
-    let hi = table.len() / 2
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        if c < table[mid * 2] { hi = mid } else if c > table[mid * 2 + 1] { lo = mid + 1 } else { return true }
-    }
-    false
-}
-
 /// CommonMark punctuation: Unicode categories `P` and `S`.
-priv fn is_punctuation(c: u32) -> bool { if c < 128 { is_punct(c.to_u8()) } else { in_ranges(PUNCTUATION, c) } }
+priv fn is_punctuation(c: u32) -> bool { if c < 128 { is_punct(c.to_u8()) } else { doclint.text.in_ranges(PUNCTUATION, c) } }
 
 /// Form two labels share when they match: full Unicode case folding.
 priv fn fold_label(label: str) -> str {

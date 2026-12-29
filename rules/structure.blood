@@ -89,7 +89,7 @@ priv fn heading_ids(settings: doclint.config.Settings, doc: doclint.workspace.Lo
 
 /// First tag or comment of a raw HTML span: its first line, cut after the first `>`.
 priv fn opening_tag(html: view str) -> view str {
-    let line = first_line(html)
+    let line = doclint.text.first_line(html)
     match doclint.text.find(line, ">") { .Some(end) => doclint.text.cut(line, 0, end + 1), .None => line }
 }
 

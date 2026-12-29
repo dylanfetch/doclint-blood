@@ -38,9 +38,7 @@ test "slugs are NFC and keep Unicode letters" {
 test "every ASCII byte is kept, separated, or dropped" {
     for n in 0..128 {
         let b = n.to_u8()
-        let sample = "a"
-        sample.push_byte(b)
-        sample.push("b")
+        let sample = "a${std.text.from_scalar(b.to_u32())}b"
         let gfm: str = if std.text.is_ascii_alnum(b) || b == '_' || b == '-' {
             doclint.text.ascii_lower(sample)
         } else if b == ' ' { "a-b" } else { "ab" }

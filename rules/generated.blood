@@ -20,7 +20,7 @@ priv fn locate_section(doc: doclint.workspace.LoadedDoc, start: str, end: str) -
     let opened: Option<doclint.text.Range> = .None
     let reversed = false
     for line in prose_lines(doc) {
-        let shown = trimmed(doclint.text.cut(doc.source, line.from, line.to))
+        let shown = doclint.text.trim(doclint.text.cut(doc.source, line.from, line.to))
         if opened is .Some(at) {
             if shown == end { return .Found { marker: at.from, inner: doclint.text.range(at.to, line.from) } }
         } else if shown == start {
@@ -40,8 +40,8 @@ priv fn locate_section(doc: doclint.workspace.LoadedDoc, start: str, end: str) -
 ///
 /// Fails when a link `source_glob` matches cannot be examined.
 priv fn check_generated(rule: doclint.config.GeneratedRule, ix: doclint.workspace.PathIndex, doc: doclint.workspace.LoadedDoc, mut out: Vec<doclint.Finding>) needs { doclint.workspace.Paths } fails { doclint.workspace.WorkspaceError } {
-    let start = trimmed(rule.start_marker)
-    let end = trimmed(rule.end_marker)
+    let start = doclint.text.trim(rule.start_marker)
+    let end = doclint.text.trim(rule.end_marker)
     let section = locate_section(doc, start, end)
     if section_problem(doc, section, start, end) is .Some(problem) {
         let position: doclint.Position = match section {
@@ -85,7 +85,7 @@ priv fn section_problem(doc: doclint.workspace.LoadedDoc, section: Section, star
             "generated section is never closed: `$end` comes before `$start`",
             "put the `$end` line after the `$start` line",
         )),
-        .Unclosed { .. } => .Some((
+        .Unclosed => .Some((
             "generated section is never closed: no `$end` line follows `$start`",
             "add a `$end` line where the generated section ends",
         )),

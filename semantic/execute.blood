@@ -18,7 +18,7 @@ pub fn execute(root: str, setup: Setup, client: DecisionClient, rules: Vec<docli
         drive(root, setup, client, rules, docs, items, mut budget, mut scores)?
         .None
     } catch { s => .Some(s) }
-    Decided { scores, report: Report { stop, cost: budget.accounting } }
+    Decided { scores, report: Report { stop, cost: move budget.accounting } }
 }
 
 /// Attaches the failing item and the number of unfinished items to a stop.

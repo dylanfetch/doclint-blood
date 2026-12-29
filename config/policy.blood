@@ -189,8 +189,8 @@ pub fn FrontmatterSchema.canonical_key(s: FrontmatterSchema, key: str) -> Option
 
 pub fn SemanticContext.mode(c: SemanticContext) -> doclint.SemanticMode {
     match c {
-        .Doc => .Doc, .Diff => .Diff, .LinkedPair { .. } => .LinkedPair,
-        .SharedEntityPair { .. } => .SharedEntityPair, .ClaimCitation { .. } => .ClaimCitation,
+        .Doc => .Doc, .Diff => .Diff, .LinkedPair => .LinkedPair,
+        .SharedEntityPair => .SharedEntityPair, .ClaimCitation => .ClaimCitation,
     }
 }
 

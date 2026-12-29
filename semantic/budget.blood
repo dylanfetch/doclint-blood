@@ -29,7 +29,6 @@ pub fn Setup.from_flags(model: str, max_cost: Option<str>, endpoint: Option<str>
 
 /// Catalog facts that bound one request. `window` is `None` only for a model without per-token
 /// charges, and `reserve` is the worst case of one request.
-@derive(Copy)
 priv struct Price { rates: Rates, window: Option<u64>, reserve: Picodollars }
 
 priv fn unpriced(e: QuoteError) -> Stop { Stop.precondition("decision request not sent: ${e.message()}") }
@@ -41,7 +40,7 @@ priv fn price_of(setup: Setup) -> Price needs { Transport } fails { Stop } {
     let window = catalog.models[at].context_length
     let rates = match catalog.models[at].pricing {
         .Quotable(r) => r,
-        .Unavailable(gap) => { fail unpriced(QuoteError.Unavailable(gap.clone())) },
+        .Unavailable(gap) => { fail unpriced(.Unavailable(gap.clone())) },
     }
     if (!rates.prompt.is_zero() || !rates.completion.is_zero()) && window.is_none() {
         fail Stop.precondition("decision request not sent: the catalog gives this per-token model no context length, so no request to it has a cost bound; pick another model from `doclint models`")

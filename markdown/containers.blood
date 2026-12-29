@@ -312,7 +312,7 @@ priv fn hidden_lines(body: str, lines: Vec<BodyLine>, scope: doclint.text.Range,
     let parsed = doclint.cmark.parse(probe)
     for e in parsed.events {
         let hides = match e.kind {
-            .Start(tag) => tag is .CodeBlock { .. } || tag is .HtmlBlock,
+            .Start(tag) => tag is .CodeBlock || tag is .HtmlBlock,
             .Code(_) => true,
             .InlineHtml => true,
             _ => false,

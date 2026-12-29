@@ -114,7 +114,7 @@ priv fn compile_path_refs(raw: Node, move header: RuleHeader, context: str) -> P
     let flags = raw.list("fenced_flags")
     for flag in flags {
         let spaced = flag.is_empty()
-        for c in flag.chars() { if doclint.text.is_space(c) { spaced = true } }
+        for c in flag.chars() { if std.text.is_whitespace(c) { spaced = true } }
         if spaced { fail invalid("$context.fenced_flags", "`$flag` must be one info-string word without whitespace") }
     }
     let docs = compile_docs(raw, context)?
@@ -192,12 +192,9 @@ priv fn compile_facts(raw: Node, move header: RuleHeader, context: str) -> Facts
     if raw.texts("require_links_to") is .Some(g) { checks.push(.RequireLinks { targets: GlobList.compile_non_empty(g, "$context.require_links_to")? }) }
     if raw.get("forbid_target_frontmatter") is .Some(table) {
         let fields: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
-        let blank = false
-        for m in table.members() {
-            if m.node.as_texts().is_empty() { blank = true }
-            fields.insert(m.key.clone(), m.node.as_texts())
-        }
-        if fields.is_empty() || blank {
+        let members = table.members()
+        for m in members { fields.insert(m.key.clone(), m.node.as_texts()) }
+        if members.is_empty() || members.any({ m => m.node.as_texts().is_empty() }) {
             fail invalid("$context.forbid_target_frontmatter", "must map at least one field to a non-empty list of forbidden values")
         }
         let replacement_field = raw.text("target_replacement_field")

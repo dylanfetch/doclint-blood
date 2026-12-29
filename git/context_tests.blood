@@ -2,7 +2,7 @@ namespace doclint.git
 
 priv fn repo_path(raw: str) -> doclint.RepoPath fails { doclint.RepoPathError } { doclint.RepoPath.parse(raw)? }
 
-priv fn write_file(root: str, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
+priv fn write_file(root: str, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
     let at = on_disk(root, path)
     std.sys.Fs.make_dir_all(std.path.parent(at)?)?
     std.sys.write_text(at, text)?
@@ -125,12 +125,9 @@ test "ignore queries answer in order and stay out of links and submodules" {
             assert Ignores.ignored(repo_path("build")?, true)? && !Ignores.ignored(repo_path("build")?, false)?
 
             // Workers share one conversation, and each gets the answer to its own question.
-            let at: Vec<u64> = [i for i in 0..2000]
-            let answers = std.tasks.par_map_dynamic(at.view_of(), 4) { i =>
-                let path = repo_path("deep/$i.${if i % 3 == 0 { "gen" } else { "md" }}") catch { _ => { return false } }
-                Ignores.ignored(path, false) ?? false
-            }
-            for i in at { assert answers[i] == (i % 3 == 0) }
+            let paths: Vec<doclint.RepoPath> = [repo_path("deep/$i.${if i % 3 == 0 { "gen" } else { "md" }}")? for i in 0..2000]
+            let answers = std.tasks.par_map_dynamic(paths.view_of(), 4) { path => Ignores.ignored(path, false) ?? false }
+            for i in 0..answers.len() { assert answers[i] == (i % 3 == 0) }
         }
     }
 }

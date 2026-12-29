@@ -82,9 +82,8 @@ pub fn lowercase(s: str) -> str {
     out
 }
 
-priv fn starts_word(s: str) -> bool { !s.is_empty() && is_word_char(std.text.scalar_at(s, 0)) }
-priv fn ends_word(s: str) -> bool { !s.is_empty() && is_word_char(std.text.scalar_at(s, std.text.char_start_before(s, s.len()))) }
-priv fn is_word_char(c: u32) -> bool { c == '_' || std.text.is_alphanumeric(std.text.Char(c)) }
+priv fn starts_word(s: str) -> bool { !s.is_empty() && doclint.text.is_word(std.text.scalar_at(s, 0)) }
+priv fn ends_word(s: str) -> bool { !s.is_empty() && doclint.text.is_word(std.text.scalar_at(s, std.text.char_start_before(s, s.len()))) }
 
 /// One preferred term with a matcher over every spelling to avoid, longest first.
 pub fn VocabEntry.compile(prefer: str, avoid: Vec<str>, context: str) -> VocabEntry fails { ConfigError } {

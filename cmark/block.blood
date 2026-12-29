@@ -89,7 +89,7 @@ priv fn loosen(mut t: Tree, list: u64) {
 /// Closes a directly open list, and marks the enclosing one loose after a blank line.
 priv fn finish_list(mut p: Parser, end: u64) {
     finish_empty_item(mut p)
-    if p.tree.nodes[tree_up(p.tree)].body is .List { .. } { close_block(mut p, end) }
+    if p.tree.nodes[tree_up(p.tree)].body is .List { close_block(mut p, end) }
     if !p.last_line_blank { return }
     let n = p.tree.spine.len()
     if n >= 2 { loosen(mut p.tree, p.tree.spine[n - 2]) }
@@ -597,7 +597,7 @@ priv fn after_cell_pipe(b: [u8], from: u64, ix: u64) -> bool {
 priv fn can_open_run(s: str, from: u64, ix: u64, count: u64, mode: TableMode) -> bool {
     if ix + count >= s.len() { return false }
     let next = std.text.scalar_at(s, ix + count)
-    if doclint.text.is_space(next) { return false }
+    if std.text.is_whitespace(std.text.Char(next)) { return false }
     if ix == from { return true }
     if mode is .Active {
         if after_cell_pipe(s, from, ix) { return true }
@@ -608,13 +608,13 @@ priv fn can_open_run(s: str, from: u64, ix: u64, count: u64, mode: TableMode) ->
     if c == '~' && count > 1 { return true }
     let previous = std.text.scalar_at(s, std.text.char_start_before(s, ix))
     if c == '~' && previous == '~' && !is_punctuation(next) { return true }
-    doclint.text.is_space(previous) || is_punctuation(previous)
+    std.text.is_whitespace(std.text.Char(previous)) || is_punctuation(previous)
 }
 
 priv fn can_close_run(s: str, from: u64, ix: u64, count: u64, mode: TableMode) -> bool {
     if ix == from { return false }
     let previous = std.text.scalar_at(s, std.text.char_start_before(s, ix))
-    if doclint.text.is_space(previous) { return false }
+    if std.text.is_whitespace(std.text.Char(previous)) { return false }
     if ix + count >= s.len() { return true }
     let next = std.text.scalar_at(s, ix + count)
     if mode is .Active {
@@ -624,7 +624,7 @@ priv fn can_close_run(s: str, from: u64, ix: u64, count: u64, mode: TableMode) -
     let c = s.byte(ix)
     if (c == '*' || (c == '~' && count > 1)) && !is_punctuation(previous) { return true }
     if c == '~' && previous == '~' { return true }
-    doclint.text.is_space(next) || is_punctuation(next)
+    std.text.is_whitespace(std.text.Char(next)) || is_punctuation(next)
 }
 
 priv fn parse_atx_heading(mut p: Parser, s: str, from: u64, level: u8) -> u64 {

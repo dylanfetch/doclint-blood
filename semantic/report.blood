@@ -45,7 +45,7 @@ pub enum ReportedCost {
 /// Cost evidence of one run. `settled` is what the cap was charged: per request, the greater of
 /// its catalog and reported cost. `unresolved` is the reservation of a request that was sent,
 /// gave no trustworthy result, and may have been billed.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Accounting {
     pub max_cost: Picodollars
     pub replayed: u64

@@ -94,7 +94,7 @@ priv fn forbidden_value(v: doclint.markdown.FrontmatterValue, forbidden: Vec<str
 
 /// Every wikilink in frontmatter `field` must resolve to a document matching `targets`.
 priv fn foreign_key(doc: doclint.workspace.LoadedDoc, field: str, targets: doclint.config.GlobList, mut out: Vec<Report>) {
-    let globs = code_list(targets.patterns)
+    let globs = doclint.config.code_list(targets.patterns)
     for link in doc.links {
         let .FrontmatterWikilink { key, .. } = link.origin else { continue }
         if key != field { continue }
@@ -117,7 +117,7 @@ priv fn foreign_key(doc: doclint.workspace.LoadedDoc, field: str, targets: docli
 /// The document must link to at least one other document matching `targets`.
 priv fn require_links(linked: Vec<Edge>, targets: doclint.config.GlobList, mut out: Vec<Report>) {
     for e in linked { if targets.matches(e.target) { return } }
-    let globs = code_list(targets.patterns)
+    let globs = doclint.config.code_list(targets.patterns)
     out.push(Report {
         position: .Document, identity: fact_edge("require_links_to", std.text.join(targets.patterns, ", ")),
         message: "links to no document matching $globs", remedy: "add a link to a document matching $globs",
@@ -156,7 +156,7 @@ priv fn forbidden_field(f: doclint.markdown.FrontmatterState, field: str, forbid
 
 /// No link may lead to a document matching `targets`.
 priv fn forbid_links_to(doc: doclint.workspace.LoadedDoc, linked: Vec<Edge>, targets: doclint.config.GlobList, mut out: Vec<Report>) {
-    let globs = code_list(targets.patterns)
+    let globs = doclint.config.code_list(targets.patterns)
     for e in linked {
         if !targets.matches(e.target) { continue }
         out.push(Report {
@@ -172,7 +172,7 @@ priv fn forbid_links_to(doc: doclint.workspace.LoadedDoc, linked: Vec<Edge>, tar
 /// Each offending occurrence is reported where it is written. The check demands no link at all,
 /// and a link that resolves to no other file is not its concern.
 priv fn allow_links_to(doc: doclint.workspace.LoadedDoc, linked: Vec<Edge>, targets: doclint.config.GlobList, mut out: Vec<Report>) {
-    let globs = code_list(targets.patterns)
+    let globs = doclint.config.code_list(targets.patterns)
     for e in linked {
         if targets.matches(e.target) { continue }
         out.push(Report {
@@ -185,7 +185,7 @@ priv fn allow_links_to(doc: doclint.workspace.LoadedDoc, linked: Vec<Edge>, targ
 
 /// At least one other loaded document matching `sources` must link to the document.
 priv fn missing_inbound(path: doclint.RepoPath, sources: doclint.config.GlobList) -> Report {
-    let globs = code_list(sources.patterns)
+    let globs = doclint.config.code_list(sources.patterns)
     Report {
         position: .Document, identity: fact_edge("require_inbound_from", std.text.join(sources.patterns, ", ")),
         message: "no document matching $globs links here",

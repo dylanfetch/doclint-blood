@@ -115,7 +115,7 @@ priv fn resolve_link(source: doclint.RepoPath, ix: PathIndex, settings: doclint.
 
     let (path, fragment) = split_destination(destination)
     let decoded = doclint.percent_decode(path) catch { invalid => { return .Invalid(invalid) } }
-    let resolved = if decoded.is_empty() { std.Result<doclint.RepoPath, doclint.RepoPathError>.Ok(source.clone()) }
+    let resolved = if decoded.is_empty() { Result<doclint.RepoPath, doclint.RepoPathError>.Ok(source.clone()) }
         else if decoded.starts_with("/") { below_root_base(settings, doclint.text.trim_start_matches(decoded, "/")) }
         else { try source.resolve_relative(decoded) }
     let place = locate(source, ix, settings, resolved, decoded, link.kind is .Link)?

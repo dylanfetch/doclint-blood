@@ -35,7 +35,7 @@ priv fn sort_unique(move paths: Vec<doclint.RepoPath>) -> Vec<doclint.RepoPath> 
 }
 
 /// Every directory below the lint root that holds one of `files` at any depth.
-priv fn directories_of(files: [doclint.RepoPath]) -> std.BTreeSet<doclint.RepoPath> {
+pub fn directories_of(files: [doclint.RepoPath]) -> std.BTreeSet<doclint.RepoPath> {
     let dirs: std.BTreeSet<doclint.RepoPath> = std.BTreeSet.new()
     for file in files {
         let next = file.parent()
@@ -158,7 +158,7 @@ priv fn is_triggered(rule: doclint.config.RegistryRule, index: doclint.RepoPath,
         .NotRequested => { return true }
         .Changed(c) => if has_path(c.paths, index) { return true }
     }
-    if rule.source is .File { .. } {
+    if rule.source is .File {
         for path in evidence { if rule.is_source(index, path) { return true } }
         return false
     }
@@ -178,7 +178,7 @@ priv fn touched_dirs(evidence: Vec<doclint.RepoPath>, inventory: Vec<doclint.Rep
     let .Changed(c) = diff else { return out }
     let kept: Vec<doclint.RepoPath> = [file.clone() for file in inventory if !has_path(c.paths, file)]
     let settled = directories_of(kept)
-    for dir in directories_of(evidence).to_vec_cloned() { if !settled.contains(dir) { out.push(dir.clone()) } }
+    for dir in move directories_of(evidence).to_vec_cloned() { if !settled.contains(dir) { out.push(dir) } }
     out
 }
 

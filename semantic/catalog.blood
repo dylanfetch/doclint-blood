@@ -115,9 +115,9 @@ pub fn Picodollars.text(p: Picodollars) -> str {
     let parts = p.raw.div_rem_u64(1000000000000) catch { std.DivByZero { .. } => (p.raw, 0u64) }
     let out = "${parts.0}"
     if parts.1 == 0 { return out }
-    let fraction = "${parts.1}"
+    let fraction = ""
+    fraction.push_u64_pad_start(parts.1, 12, std.text.Char('0'))
     out.push(".")
-    for _ in fraction.len()..12 { out.push("0") }
     out.push(doclint.text.trim_end_matches(fraction, "0"))
     out
 }
@@ -260,8 +260,7 @@ pub fn Catalog.to_text(c: Catalog) -> str {
     let out = ""
     for m in c.models {
         let id = m.id.as_str()
-        out.push(id)
-        for _ in id.len()..width { out.push(" ") }
+        out.push(doclint.text.pad(id, width))
         let context = match m.context_length { .Some(n) => "$n tokens", .None => "unknown" }
         out.push("  context=$context  ")
         match m.pricing {

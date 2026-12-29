@@ -69,10 +69,13 @@ pub fn validate_callback_query(query: str, expected_state: str) -> str fails { C
 priv const TEXT: str = "text/plain; charset=utf-8"
 priv const HTML: str = "text/html; charset=utf-8"
 
+/// One HTTP answer. `headers` holds whole lines beside the ones that every answer has.
+priv struct Reply { status: str, headers: str = "", content_type: str = TEXT, body: str }
+
 /// Answers one browser request. A browser that has gone away is not an error.
-priv fn answer(fd: std.os.Fd, status: str, extra: str, content_type: str, body: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn answer(fd: std.os.Fd, reply: Reply) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let out = std.bytes.Bytes.new()
-    out.push_str("HTTP/1.1 $status\r\n${extra}content-type: $content_type\r\ncontent-length: ${body.len()}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nx-content-type-options: nosniff\r\nconnection: close\r\n\r\n$body")
+    out.push_str("HTTP/1.1 ${reply.status}\r\n${reply.headers}content-type: ${reply.content_type}\r\ncontent-length: ${reply.body.len()}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nx-content-type-options: nosniff\r\nconnection: close\r\n\r\n${reply.body}")
     let _ = try send_all(fd, out, std.sys.Clock.now() + CONNECTION_IO_NS)
 }
 
@@ -81,14 +84,14 @@ priv fn page(title: str, heading: str, text: str) -> str {
 }
 
 /// Validated callback whose browser still waits, so it can be told the true outcome.
-pub linear struct PendingCallback { pub code: str, stream: std.os.Fd }
+pub linear struct PendingCallback { pub code: str, priv stream: std.os.Fd }
 
 pub fn PendingCallback.respond(move p: PendingCallback, ok: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let PendingCallback { code: _, stream } = move p
     if ok {
-        answer(stream, "200 OK", "", HTML, page("doclint authenticated", "Authenticated with OpenRouter", "You can close this tab and return to your terminal."))
+        answer(stream, Reply { status: "200 OK", content_type: HTML, body: page("doclint authenticated", "Authenticated with OpenRouter", "You can close this tab and return to your terminal.") })
     } else {
-        answer(stream, "500 Internal Server Error", "", HTML, page("doclint authentication failed", "Authentication failed", "Check your terminal for details and re-run <code>doclint auth login</code>."))
+        answer(stream, Reply { status: "500 Internal Server Error", content_type: HTML, body: page("doclint authentication failed", "Authentication failed", "Check your terminal for details and re-run <code>doclint auth login</code>.") })
     }
     std.sys.Net.close_quiet(move stream)
 }
@@ -99,7 +102,7 @@ priv fn read_request(fd: std.os.Fd, deadline: u64) -> Option<str> needs { std.sy
     loop {
         let got = recv_some(fd, mut bytes, deadline) ?? .None
         if bytes.len() > MAX_CALLBACK_REQUEST_BYTES {
-            answer(fd, "431 Request Header Fields Too Large", "", TEXT, "Request headers too large.\n")
+            answer(fd, Reply { status: "431 Request Header Fields Too Large", body: "Request headers too large.\n" })
             return .None
         }
         let text = std.text.from_utf8_lossy(bytes)
@@ -108,7 +111,7 @@ priv fn read_request(fd: std.os.Fd, deadline: u64) -> Option<str> needs { std.sy
         if got == .None || got == .Some(0) {
             if bytes.is_empty() { return .None }
             if got == .Some(0) { return .Some(text) }
-            answer(fd, "400 Bad Request", "", TEXT, "Malformed HTTP request.\n")
+            answer(fd, Reply { status: "400 Bad Request", body: "Malformed HTTP request.\n" })
             return .None
         }
     }
@@ -126,25 +129,25 @@ priv fn request_line(text: str) -> Option<(str, str)> {
 priv fn handle_connection(fd: std.os.Fd, deadline: u64, expected_state: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { CallbackError } {
     let .Some(text) = read_request(fd, deadline) else { return .None }
     let .Some(line) = request_line(text) else {
-        answer(fd, "400 Bad Request", "", TEXT, "Malformed HTTP request.\n")
+        answer(fd, Reply { status: "400 Bad Request", body: "Malformed HTTP request.\n" })
         return .None
     }
     if line.1.contains("#") {
-        answer(fd, "400 Bad Request", "", TEXT, "Invalid request target.\n")
+        answer(fd, Reply { status: "400 Bad Request", body: "Invalid request target.\n" })
         return .None
     }
     let target = doclint.text.split_once(line.1, "?") ?? (line.1.clone(), "")
     if target.0 != CALLBACK_PATH {
-        answer(fd, "404 Not Found", "", TEXT, "Not found.\n")
+        answer(fd, Reply { status: "404 Not Found", body: "Not found.\n" })
         return .None
     }
     if line.0 != "GET" {
-        answer(fd, "405 Method Not Allowed", "allow: GET\r\n", TEXT, "Method not allowed.\n")
+        answer(fd, Reply { status: "405 Method Not Allowed", headers: "allow: GET\r\n", body: "Method not allowed.\n" })
         return .None
     }
     let code = validate_callback_query(target.1, expected_state) catch {
         e => {
-            answer(fd, "400 Bad Request", "", HTML, page("doclint authentication not completed", "Authentication was not completed", "You can close this tab and return to your terminal."))
+            answer(fd, Reply { status: "400 Bad Request", content_type: HTML, body: page("doclint authentication not completed", "Authentication was not completed", "You can close this tab and return to your terminal.") })
             fail e
         },
     }

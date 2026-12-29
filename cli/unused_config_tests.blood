@@ -2,7 +2,7 @@
 namespace doclint.cli
 
 /// Writes `files` below `/t` and reports what `config` holds in vain.
-priv fn unused_in(files: Vec<(str, str)>, config: str) -> UnusedConfig needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { CliError, std.sys.IoError, std.NotFound } {
+priv fn unused_in(files: Vec<(str, str)>, config: str) -> UnusedConfig needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { CliError, std.sys.IoError, NotFound } {
     for f in files {
         let at = "/t/${f.0}"
         std.sys.Fs.make_dir_all(std.path.parent(at)?)?

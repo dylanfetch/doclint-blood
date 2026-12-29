@@ -74,7 +74,7 @@ priv fn walk_events(mut w: Walk, source: str, input: str, exposed: ExposedBody) 
         match e.kind {
             .Start(tag) => start_tag(mut w, source, parsed, tag, r),
             .End(tag) => end_tag(mut w, source, tag, r),
-            .Text { .. } => {
+            .Text => {
                 if w.in_code { w.code.content_end = .Some(r.to) } else if !w.in_heading && w.image_depth == 0 {
                     text_claim(mut w.claims, parsed.text(input, e))
                 }
@@ -98,7 +98,7 @@ priv fn start_tag(mut w: Walk, source: str, parsed: doclint.cmark.Parsed, tag: d
             w.heading = OpenHeading { level, text: "", literal: .None, has_image: false }
         },
         .Paragraph => start_paragraph_claim(mut w.claims, r),
-        .List { .. } => start_list_claim(mut w.claims, r.from),
+        .List => start_list_claim(mut w.claims, r.from),
         .Item => start_item_claim(mut w.claims, r.from),
         .CodeBlock { info } => {
             let text: Option<str> = match info { .Some(s) => .Some(parsed.strings[s].clone()), .None => .None }
@@ -127,7 +127,7 @@ priv fn end_tag(mut w: Walk, source: str, tag: doclint.cmark.Tag, r: doclint.tex
             end_paragraph_claim(mut w.claims)
         },
         .Item => end_item_claim(mut w.claims, r.to),
-        .CodeBlock { .. } => finish_code_block(mut w, source, r),
+        .CodeBlock => finish_code_block(mut w, source, r),
         .Link(_) => close_link(mut w, source, r.to),
         .Image(_) => {
             w.image_depth -= 1
@@ -143,7 +143,7 @@ priv fn collect_heading_text(mut w: Walk, parsed: doclint.cmark.Parsed, input: s
     if w.image_depth > 0 || !w.in_heading { return }
     match e.kind {
         .End(.Heading(_)) => { return },
-        .Text { .. } => {
+        .Text => {
             w.heading.text.push(parsed.text(input, e))
             let start = match w.heading.literal { .Some(run) => run.from, .None => r.from }
             w.heading.literal = .Some(doclint.text.range(start, r.to))
@@ -249,7 +249,7 @@ priv fn add_destination(mut w: Walk, text: str, from: u64, base: u64) {
     while end < text.len() {
         let d = std.text.decode_char(text, end)
         if !escaped {
-            if (d.c == ')' && depth == 0) || doclint.text.is_space(d.c) { break }
+            if (d.c == ')' && depth == 0) || std.text.is_whitespace(d.c) { break }
             if d.c == '(' { depth += 1 } else if d.c == ')' { depth -= 1 }
         }
         escaped = d.c == '\\' && !escaped

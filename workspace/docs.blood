@@ -73,7 +73,7 @@ priv fn add_builtin_extras(d: LoadedDocs, policy: doclint.config.CompiledPolicy,
         let anchors = kind.builtin_applies(policy, .Lnk002)
         let wiki_anchors = kind.builtin_applies(policy, .Lnk004)
         for link in d.docs[i].links {
-            let wanted = if link.outcome is .Wiki { .. } { wiki_anchors } else { anchors }
+            let wanted = if link.outcome is .Wiki { wiki_anchors } else { anchors }
             if !wanted || !link.outcome.has_fragment() { continue }
             if link.outcome.target_file() is .Some(target) {
                 if is_document(policy.settings, target) || target.extension() == .Some("mdx") { out.push(target.to_owned()) }
@@ -127,7 +127,7 @@ priv fn targets_of(d: LoadedDocs, policy: doclint.config.CompiledPolicy, rule: u
 /// stored links and the target's own frontmatter only.
 priv fn add_fact_extras(check: doclint.config.FactCheck, d: LoadedDocs, targets: Vec<u64>, ix: PathIndex, policy: doclint.config.CompiledPolicy, mut out: Vec<doclint.RepoPath>) {
     match check {
-        .ForbidTargetFrontmatter { .. } => for i in targets { add_linked_documents(d.docs[i], policy, .None, mut out) }
+        .ForbidTargetFrontmatter => for i in targets { add_linked_documents(d.docs[i], policy, .None, mut out) }
         .DateWithinLinked { targets: globs, .. } => for i in targets { add_linked_documents(d.docs[i], policy, .Some(globs.clone()), mut out) }
         .RequireInboundFrom { sources } => for path in ix.known() {
             if sources.matches(path) && is_document(policy.settings, path) { out.push(path.clone()) }
@@ -161,7 +161,7 @@ pub fn LoadedDocs.rubric_extras(d: LoadedDocs, ix: PathIndex, policy: doclint.co
                     if d.docs[i].links[peer.link].outcome.target_file() is .Some(path) { out.push(path.to_owned()) }
                 }
             }
-            if !targets.is_empty() && rule.context is .SharedEntityPair { .. } {
+            if !targets.is_empty() && rule.context is .SharedEntityPair {
                 for path in entity_members(ix, policy, r) { out.push(path.clone()) }
             }
         }
@@ -194,7 +194,7 @@ pub struct SemanticPeer { pub link: u64, pub unit: Option<u64> }
 /// per claim unit, and only for a body link written entirely inside that unit.
 pub fn semantic_peers(ix: PathIndex, policy: doclint.config.CompiledPolicy, doc: LoadedDoc, context: doclint.config.SemanticContext) -> Vec<SemanticPeer> {
     let out: Vec<SemanticPeer> = []
-    let cited = context is .ClaimCitation { .. }
+    let cited = context is .ClaimCitation
     let targets: Option<doclint.config.GlobList> = match context {
         .LinkedPair { targets } => targets.clone(),
         .ClaimCitation { targets } => targets.clone(),
@@ -207,7 +207,7 @@ pub fn semantic_peers(ix: PathIndex, policy: doclint.config.CompiledPolicy, doc:
         if !wanted || !ix.contains(peer) || !is_document(policy.settings, peer) { continue }
         let unit: Option<u64> = .None
         if cited {
-            if doc.links[i].origin is .FrontmatterWikilink { .. } { continue }
+            if doc.links[i].origin is .FrontmatterWikilink { continue }
             unit = holding_unit(doc, doc.links[i].span.bytes)
             if unit is .None { continue }
         }

@@ -45,10 +45,8 @@ priv fn opt(name: str, move ty: KeyType, default_text: str, doc: str) -> SchemaK
 }
 
 priv fn toml_list(values: Vec<str>) -> str {
-    let out = "["
-    for i in 0..values.len() { out.push(if i > 0 { ", \"${values[i]}\"" } else { "\"${values[i]}\"" }) }
-    out.push("]")
-    out
+    let quoted: Vec<str> = ["\"$v\"" for v in values]
+    "[${std.text.join(quoted, ", ")}]"
 }
 
 pub fn sections() -> Vec<Section> {

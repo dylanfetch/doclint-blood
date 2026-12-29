@@ -82,7 +82,7 @@ test "the body starts after the closing delimiter in every line ending" {
     ]
     for (source, start) in cases {
         let d = parsed(source)
-        assert d.frontmatter is .Parsed { .. }
+        assert d.frontmatter is .Parsed
         assert d.body.from == start
     }
     assert lines(state_rows("---\n---\nbody")) == lines([])

@@ -39,7 +39,7 @@ priv fn check_vocabulary(rule: doclint.config.VocabularyRule, entries: Vec<docli
 }
 
 priv fn is_skipped(rule: doclint.config.VocabularyRule, term: str) -> bool {
-    !rule.skip.is_empty() && rule.skip.contains(lowercase(term))
+    !rule.skip.is_empty() && rule.skip.contains(doclint.markdown.lowercase(term))
 }
 
 @derive(Copy)
@@ -81,12 +81,10 @@ priv fn is_covered(at: doclint.text.Range, preferred: Vec<doclint.text.Range>, h
 /// its own. A configured spelling that contains the hyphen (`e-mail`) is matched whole.
 priv fn is_slug_part(body: str, at: doclint.text.Range) -> bool {
     if at.from > 1 && body.byte(at.from - 1) == '-' {
-        if is_word(std.text.scalar_at(body, std.text.char_start_before(body, at.from - 1))) { return true }
+        if doclint.text.is_word(std.text.scalar_at(body, std.text.char_start_before(body, at.from - 1))) { return true }
     }
-    at.to + 1 < body.len() && body.byte(at.to) == '-' && is_word(std.text.decode_char(body, at.to + 1).c)
+    at.to + 1 < body.len() && body.byte(at.to) == '-' && doclint.text.is_word(std.text.decode_char(body, at.to + 1).c)
 }
-
-priv fn is_word(c: u32) -> bool { c == '_' || std.text.is_alphanumeric(std.text.Char(c)) }
 
 /// Compiles the entries of the loaded glossary at `path`.
 ///
@@ -125,7 +123,7 @@ priv fn glossary_items(doc: doclint.workspace.LoadedDoc) -> Vec<GlossaryItem> {
     let out: Vec<GlossaryItem> = []
     let term = ""
     for r in prose_lines(doc) {
-        let rest = trimmed(doclint.text.cut(doc.source, r.from, r.to))
+        let rest = doclint.text.trim(doclint.text.cut(doc.source, r.from, r.to))
         if term_line(rest) is .Some(entry) {
             term = entry.0.to_owned()
             rest = entry.1.clone()
@@ -134,7 +132,7 @@ priv fn glossary_items(doc: doclint.workspace.LoadedDoc) -> Vec<GlossaryItem> {
         let cut = doclint.text.split_once(rest, "_Avoid_:")
         if cut.is_none() { cut = doclint.text.split_once(rest, "*Avoid*:") }
         let .Some(parts) = cut else { continue }
-        let avoid: Vec<str> = [trimmed(spelling).to_owned() for spelling in doclint.text.pieces(parts.1, ',')]
+        let avoid: Vec<str> = [doclint.text.trim(spelling).to_owned() for spelling in doclint.text.pieces(parts.1, ',')]
         out.push(GlossaryItem { offset: r.from, prefer: term.clone(), avoid })
     }
     out
@@ -144,10 +142,10 @@ priv fn glossary_items(doc: doclint.workspace.LoadedDoc) -> Vec<GlossaryItem> {
 /// after its colon.
 priv fn term_line(line: view str) -> Option<(view str, view str)> {
     let marked = line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ")
-    let item = trimmed(doclint.text.tail(line, if marked { 2 } else { 0 }))
+    let item = doclint.text.trim(doclint.text.tail(line, if marked { 2 } else { 0 }))
     let .Some(bold) = doclint.text.strip_prefix(item, "**") else { return .None }
     let .Some(parts) = doclint.text.split_once(bold, "**") else { return .None }
-    let .Some(rest) = doclint.text.strip_prefix(trimmed(parts.1), ":") else { return .None }
-    let name = trimmed(parts.0)
+    let .Some(rest) = doclint.text.strip_prefix(doclint.text.trim(parts.1), ":") else { return .None }
+    let name = doclint.text.trim(parts.0)
     if name.is_empty() { .None } else { .Some((name, rest)) }
 }

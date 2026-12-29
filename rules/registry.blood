@@ -2,7 +2,7 @@
 /// the index document that must list them (`src/rules/custom/registry.rs`).
 namespace doclint.rules
 
-priv fn source_noun(s: doclint.config.RegistrySource) -> str { match s { .File { .. } => "file", .Directory => "directory" } }
+priv fn source_noun(s: doclint.config.RegistrySource) -> str { match s { .File => "file", .Directory => "directory" } }
 
 /// Fails when a glob of an `index_glob` rule matches nothing, since the rule would then pass
 /// without checking anything.
@@ -19,7 +19,7 @@ priv fn require_matches(rule: doclint.config.RegistryRule, ix: doclint.workspace
         fail doclint.config.invalid("$context.index_glob", "no file that is not ignored matches `${std.text.join(globs.patterns, ", ")}`")
     }
     if rule.source is .Directory {
-        for path in directories_of(files) { for i in indexes { if rule.matches_source(files[i], path) { return } } }
+        for path in doclint.workspace.directories_of(files).to_vec_cloned() { for i in indexes { if rule.matches_source(files[i], path) { return } } }
     } else {
         for path in files { for i in indexes { if rule.matches_source(files[i], path) { return } } }
     }
@@ -29,20 +29,6 @@ priv fn require_matches(rule: doclint.config.RegistryRule, ix: doclint.workspace
         "$context.$key",
         "no ${source_noun(rule.source)} matches `${std.text.join(rule.sources.patterns, ", ")}` for any index; the glob is relative to the directory of each index, so for `${first.as_str()}` it means `${rule.sources_from_root(first)}`",
     )
-}
-
-/// Every directory below the lint root that holds one of `files` at any depth, sorted.
-priv fn directories_of(files: [doclint.RepoPath]) -> Vec<doclint.RepoPath> {
-    let dirs: std.BTreeSet<doclint.RepoPath> = std.BTreeSet.new()
-    for file in files {
-        let next = file.parent()
-        while next is .Some(dir) {
-            let above = dir.parent()
-            if !dirs.insert(dir.clone()) { break }
-            next = above
-        }
-    }
-    dirs.to_vec_cloned()
 }
 
 /// Checks the index document in both directions.
@@ -90,7 +76,7 @@ priv fn registry_entries(rule: doclint.config.RegistryRule, settings: doclint.co
     let listed: Set<str> = Set.new()
     let broken: Set<str> = Set.new()
     for link in doc.links {
-        if link.origin is .FrontmatterWikilink { .. } { continue }
+        if link.origin is .FrontmatterWikilink { continue }
         if rule.source is .Directory {
             if listed_directory(settings, link.outcome) is .Some(dir) {
                 listed.insert(registry_key(rule.source, dir))
@@ -128,11 +114,11 @@ priv fn listed_directory(settings: doclint.config.Settings, o: doclint.workspace
 priv fn leads_nowhere(o: doclint.workspace.LinkOutcome) -> bool {
     if repo_target(o) is .Some(target) { return target is .Missing(_) | .Generated(_) }
     match o {
-        .WikiUnresolved { .. } => true,
-        .EscapesRoot { .. } => true,
+        .WikiUnresolved => true,
+        .EscapesRoot => true,
         .MalformedUrl => true,
         .Invalid(_) => true,
-        .UnknownScheme { .. } => true,
+        .UnknownScheme => true,
         _ => false,
     }
 }

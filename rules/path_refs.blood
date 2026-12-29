@@ -103,14 +103,12 @@ priv fn candidate_words(rule: doclint.config.PathRefsRule, doc: doclint.workspac
     for span in doc.parsed.inline_code {
         let code = doclint.text.cut(doc.source, span.bytes.from, span.bytes.to)
         let inner = doclint.text.trim_end_matches(doclint.text.trim_start_matches(code, "`"), "`")
-        words.push(Word { at: span.bytes.from, shown: trimmed(inner).to_owned() })
+        words.push(Word { at: span.bytes.from, shown: doclint.text.trim(inner).to_owned() })
     }
     if rule.fenced_flags.is_empty() { return words }
     for block in doc.parsed.code_blocks {
         let .Fenced { info, closed } = block.kind else { continue }
-        let flagged = false
-        for flag in split_words(info, 0, info.len()) { if rule.fenced_flags.contains(flag.shown) { flagged = true } }
-        if !flagged { continue }
+        if !split_words(info, 0, info.len()).any({ flag => rule.fenced_flags.contains(flag.shown) }) { continue }
         let body = fence_body(doc.source, block.span.bytes, closed)
         words.append_move(split_words(doc.source, body.from, body.to))
     }
@@ -133,7 +131,7 @@ priv fn split_words(s: str, from: u64, to: u64) -> Vec<Word> {
         let end = at
         while end < to {
             let d = std.text.decode_char(s, end)
-            if doclint.text.is_space(d.c) { break }
+            if std.text.is_whitespace(d.c) { break }
             end += d.len
         }
         out.push(Word { at, shown: doclint.text.cut(s, at, end).to_owned() })
@@ -190,8 +188,7 @@ priv fn below_prefix(written: view str, prefix: str) -> Option<view str> {
 }
 
 priv fn is_digits(s: str) -> bool {
-    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
-    !s.is_empty()
+    !s.is_empty() && std.text.skip_bytes(s, 0, std.text.is_ascii_digit) == s.len()
 }
 
 /// `12`, `12-20`, or `12:5`.

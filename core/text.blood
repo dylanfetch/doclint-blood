@@ -27,7 +27,7 @@ pub fn parent(path: view str) -> Option<view str> {
     .Some(cut(path, 0, at))
 }
 
-/// `s` split at every byte `sep`, lent.
+/// `s` split at every byte `sep`, lent. `std.text.split_views` only splits text that its caller owns.
 pub fn pieces(s: view str, sep: u8) -> Vec<view str> {
     let out: Vec<view str> = []
     let from: u64 = 0
@@ -82,19 +82,12 @@ pub fn char_count(s: str, from: u64, to: u64) -> u64 {
     n
 }
 
-/// Unicode `White_Space`, the set Rust's `char::is_whitespace` uses.
-pub fn is_space(c: u32) -> bool {
-    (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680
-        || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F
-        || c == 0x205F || c == 0x3000
-}
-
 /// Offset of the first byte of `s[from..to]` that is not Unicode whitespace.
 pub fn skip_space(s: str, from: u64, to: u64) -> u64 {
     let i = from
     while i < to {
         let d = std.text.decode_char(s, i)
-        if !is_space(d.c) { return i }
+        if !std.text.is_whitespace(d.c) { return i }
         i += d.len
     }
     to
@@ -105,7 +98,7 @@ pub fn rskip_space(s: str, from: u64, to: u64) -> u64 {
     let i = to
     while i > from {
         let p = std.text.char_start_before(s, i)
-        if !is_space(std.text.scalar_at(s, p)) { return i }
+        if !std.text.is_whitespace(std.text.Char(std.text.scalar_at(s, p))) { return i }
         i = p
     }
     from
@@ -131,35 +124,91 @@ pub fn trim_end_matches(s: view str, piece: str) -> view str {
     cut(s, 0, e)
 }
 
+/// First line of `s` as Rust's `str::lines` cuts it.
+pub fn first_line(s: view str) -> view str {
+    let .Some(end) = find_byte(s, '\n', 0) else { return s }
+    cut(s, 0, if end > 0 && s.byte(end - 1) == '\r' { end - 1 } else { end })
+}
+
+/// First line of `s`, cut to 60 characters, with `…` when anything was left out.
+pub fn excerpt(s: str) -> str {
+    let shown = ""
+    let count: u64 = 0
+    for c in first_line(s).chars() {
+        if count == 60 { break }
+        shown.push_char(c)
+        count += 1
+    }
+    if shown.len() < s.len() { shown.push("…") }
+    shown
+}
+
+/// `s` padded with spaces to `width` characters, as Rust's `{:<width$}`.
+pub fn pad(s: str, width: u64) -> str {
+    let out = ""
+    out.push_pad_end(s, width, std.text.Char(' '))
+    out
+}
+
+/// Whether `c` is a letter, a number, or `_`.
+pub fn is_word(c: u32) -> bool { c == '_' || std.text.is_alphanumeric(std.text.Char(c)) }
+
+/// Whether one of the sorted inclusive ranges in `table`, a list of first and last scalars, holds `c`.
+pub fn in_ranges(table: [u32], c: u32) -> bool {
+    let lo: u64 = 0
+    let hi = table.len() / 2
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if c < table[mid * 2] { hi = mid } else if c > table[mid * 2 + 1] { lo = mid + 1 } else { return true }
+    }
+    false
+}
+
+/// Rust's `f64::to_string`: the shortest digits that read back, never in scientific notation.
+pub fn plain_float(x: f64) -> str {
+    let shown = ""
+    shown.push_f64_shortest(x)
+    let (mantissa, exponent) = split_once(shown, "e") ?? (shown, "0")
+    let (sign, digits) = if mantissa.starts_with("-") { ("-", tail(mantissa, 1)) } else { ("", mantissa) }
+    if digits == "NaN" { return "NaN" }
+    if digits == "inf" { return "${sign}inf" }
+    let (whole, part) = split_once(digits, ".") ?? (digits, "")
+    let frac: view str = if part == "0" { "" } else { part }
+    let shift = std.num.parse_i64(exponent) ?? 0
+    let run = "$whole$frac"
+    let point = whole.len().to_i64() + shift
+    let size = run.len().to_i64()
+    if point <= 0 {
+        let zeros = std.text.repeat("0", (0 - point).to_u64())
+        return "${sign}0.$zeros$run"
+    }
+    if point >= size { return "$sign$run${std.text.repeat("0", (point - size).to_u64())}" }
+    "$sign${cut(run, 0, point.to_u64())}.${tail(run, point.to_u64())}"
+}
+
+/// `s` with ASCII letters in lowercase. `std.text.ascii_lower_str` only takes text that its caller owns.
 pub fn ascii_lower(s: str) -> str {
     let out = std.text.with_capacity(s.len())
     for c in s.chars() { out.push_scalar(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
     out
 }
 
-
 /// Rust's `{:?}` for a string.
 pub fn debug_quote(s: str) -> str {
     let out = "\""
     for c in s.chars() {
-        if c == '"' { out.push("\\\"") }
-        else if c == '\\' { out.push("\\\\") }
-        else if c == '\n' { out.push("\\n") }
-        else if c == '\r' { out.push("\\r") }
-        else if c == '\t' { out.push("\\t") }
-        else if c == 0 { out.push("\\0") }
-        else if doclint.is_control(c) { out.push("\\u{${hex_scalar(c)}}") }
-        else { out.push_scalar(c) }
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            '\0' => out.push("\\0"),
+            _ if doclint.is_control(c) => out.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 1)}}"),
+            _ => out.push_char(c),
+        }
     }
     out.push("\"")
-    out
-}
-
-priv fn hex_scalar(c: u32) -> str {
-    let digits = "0123456789abcdef"
-    let out = ""
-    if c >= 16 { out.push(cut(digits, (c >> 4).to_u64(), (c >> 4).to_u64() + 1)) }
-    out.push(cut(digits, (c & 15).to_u64(), (c & 15).to_u64() + 1))
     out
 }
 

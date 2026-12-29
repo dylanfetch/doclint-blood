@@ -101,7 +101,7 @@ priv fn body_block_ids(source: str, index: LineIndex, body: doclint.text.Range, 
         while id > line && (b[id - 1] == '-' || std.text.is_ascii_alnum(b[id - 1])) { id -= 1 }
         if id < end && id > line && b[id - 1] == '^' {
             let from = id - 1
-            let alone = from == line || doclint.text.is_space(std.text.scalar_at(source, std.text.char_start_before(source, from)))
+            let alone = from == line || std.text.is_whitespace(std.text.Char(std.text.scalar_at(source, std.text.char_start_before(source, from))))
             if alone && !overlaps_any(code, doclint.text.range(from, end)) {
                 ids.push(BlockId { id: doclint.text.cut(source, id, end).to_owned(), span: index.span(source, doclint.text.range(from, end)) })
             }

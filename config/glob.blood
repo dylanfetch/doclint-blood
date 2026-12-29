@@ -106,18 +106,6 @@ priv fn byte_ranges(ranges: Vec<(u32, u32)>) -> Vec<(u8, u8)> {
     out
 }
 
-/// End of the class that opens at `at`, or `None` when nothing closes it. A class with another
-/// defect ends right away, for `compile` to report.
-pub fn glob_class_end(pattern: str, at: u64) -> Option<u64> {
-    let class = try class_at(pattern, at)
-    match class {
-        .Ok(c) => .Some(c.end),
-        .Err(e) => if e.why == UNCLOSED { .None } else { .Some(at + 1) },
-    }
-}
-
-priv const UNCLOSED: str = "unclosed character class; missing ']'"
-
 priv struct ClassAt { tok: GlobTok, end: u64 }
 
 /// The class that opens at `at`, and the offset past its `]`.
@@ -152,7 +140,7 @@ priv fn class_at(p: str, at: u64) -> ClassAt fails { GlobBad } {
         in_range = false
         first = false
     }
-    fail GlobBad { why: UNCLOSED }
+    fail GlobBad { why: "unclosed character class; missing ']'" }
 }
 
 /// Ranges and end of a `[:name:]` at `at`.

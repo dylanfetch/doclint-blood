@@ -20,7 +20,7 @@ pub layer Browser.Missing: Browser { fn open(_url: str) -> bool { false } }
 
 /// One raw request to `port`, and everything the listener answered.
 priv fn visit(port: u16, request: str) -> str needs { std.sys.Net } {
-    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) catch { _ => { return "" } }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) catch { std.sys.IoError { .. } => { return "" } }
     let _ = try std.sys.Net.send(fd, request)
     let got = std.bytes.Bytes.new()
     while (std.sys.Net.recv_upto(fd, mut got, 65536) ?? 0) > 0 {}
@@ -82,7 +82,7 @@ test "the listener answers browser noise and accepts the callback" {
 
 priv fn browse(port: u16) -> Vec<str> needs { std.sys.Net } {
     // A speculative preconnect sends nothing at all.
-    let idle = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) catch { _ => { return [] } }
+    let idle = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) catch { std.sys.IoError { .. } => { return [] } }
     std.sys.Net.close_quiet(move idle)
     let seen: Vec<str> = [""]
     for line in ["GET /favicon.ico HTTP/1.1", "nonsense", "POST /callback?code=$CODE&state=S1 HTTP/1.1", "GET /callback?code=$CODE&state=S1 HTTP/1.1"] {

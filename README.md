@@ -6,7 +6,7 @@ The Rust build is the reference: for the same documents and config, both must re
 
 ## Build and test
 
-You need the Blood 0.0.25 toolchain and Clang 16 or newer.
+You need the Blood 0.0.26 toolchain and Clang 16 or newer.
 
 ```sh
 blood pkg fetch
@@ -67,5 +67,6 @@ Paths that start with `src/`, here and in the code, name files of the Rust build
 - **A new enum value is one edit.** Add the variant with its comment and attribute, and the schema, `doclint rules`, and the parser follow.
 - **Names.** Rust `Type::method` becomes `Type.method`, in the namespace of its module. A child namespace does not see its parent's names: write `doclint.RepoPath`. A `priv fn` is visible in its whole namespace, a `priv fn Type.method` only in its file.
 - **`blood lint`** suggests current idioms. Its advice is optional.
+- **Claude Code** loads the Blood skill from `.claude/skills/blood`, an unmodified copy of [`skills/blood`](https://github.com/anomalyco/blood/tree/dev/skills/blood) in the Blood repository. Replace the whole directory to update it.
 
 Code ported from other projects is listed in `THIRD_PARTY_LICENSES`.

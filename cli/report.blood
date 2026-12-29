@@ -21,9 +21,7 @@ pub struct CheckReport {
 }
 
 priv fn CheckReport.errors(r: CheckReport) -> u64 {
-    let n: u64 = 0
-    for f in r.findings { if f.severity == .Error { n += 1 } }
-    n
+    r.findings.count { f => f.severity == .Error }
 }
 
 pub fn CheckReport.verdict(r: CheckReport) -> Verdict {
@@ -34,17 +32,17 @@ pub fn CheckReport.verdict(r: CheckReport) -> Verdict {
 priv fn counted(n: u64, noun: str) -> str { if n == 1 { "$n $noun" } else { "$n ${noun}s" } }
 
 pub fn CheckReport.to_text(r: CheckReport, summary: bool) -> str {
-    let out = std.bytes.Bytes.new()
-    if !summary { for f in r.findings { out.push_str(f.format_text()); out.push_str("\n\n") } }
-    if r.semantic is .Some(s) { out.push_str(s.to_text()) }
+    let out = ""
+    if !summary { for f in r.findings { out.push(f.format_text()); out.push("\n\n") } }
+    if r.semantic is .Some(s) { out.push(s.to_text()) }
     let errors = r.errors()
-    out.push_str("verdict: ${r.verdict().name()} (${counted(r.files, "file")}, ${counted(errors, "error")}, ${counted(r.findings.len() - errors, "warning")}")
-    if r.excused > 0 { out.push_str(", ${r.excused} excused") }
-    if r.baselined is .Some(n) { out.push_str(", $n baselined") }
-    if r.stale > 0 { out.push_str(", ${r.stale} stale") }
-    if r.skipped_links > 0 { out.push_str(", ${counted(r.skipped_links, "link")} skipped") }
-    out.push_str(")\n")
-    out.to_str() catch { std.Malformed { .. } => "" }
+    out.push("verdict: ${r.verdict().name()} (${counted(r.files, "file")}, ${counted(errors, "error")}, ${counted(r.findings.len() - errors, "warning")}")
+    if r.excused > 0 { out.push(", ${r.excused} excused") }
+    if r.baselined is .Some(n) { out.push(", $n baselined") }
+    if r.stale > 0 { out.push(", ${r.stale} stale") }
+    if r.skipped_links > 0 { out.push(", ${counted(r.skipped_links, "link")} skipped") }
+    out.push(")\n")
+    out
 }
 
 pub fn CheckReport.to_json(r: CheckReport, summary: bool) -> str {
@@ -108,15 +106,9 @@ pub fn rules_text(p: doclint.config.CompiledPolicy) -> str {
     }
     let out = ""
     for r in rows {
-        out.push("${pad_chars(r.id, ids)}  ${r.tier.name()}  ${pad_chars(r.severity.name(), 7)}  ${pad_chars(single_line(r.state.message()), states)}  ${single_line(r.summary)}\n")
+        out.push("${doclint.text.pad(r.id, ids)}  ${r.tier.name()}  ${doclint.text.pad(r.severity.name(), 7)}  ${doclint.text.pad(single_line(r.state.message()), states)}  ${single_line(r.summary)}\n")
     }
     out
-}
-
-/// Rust's `{:<width$}`: pads by character count.
-priv fn pad_chars(s: str, width: u64) -> str {
-    let n = doclint.text.char_count(s, 0, s.len())
-    if n >= width { s.clone() } else { "$s${std.text.repeat(" ", width - n)}" }
 }
 
 @derive(Copy, Eq)
@@ -163,7 +155,7 @@ priv fn kind_paths(p: doclint.config.CompiledPolicy, s: doclint.workspace.Select
     out
 }
 
-pub fn explain_json(p: doclint.config.CompiledPolicy, s: doclint.workspace.Selection, list_files: bool, semantic: bool) -> str {
+priv fn explain_json(p: doclint.config.CompiledPolicy, s: doclint.workspace.Selection, list_files: bool, semantic: bool) -> str {
     let kinds: Vec<doclint.json.Value> = []
     let groups = kind_paths(p, s)
     for i in 0..groups.len() {
@@ -193,22 +185,21 @@ pub fn explain_json(p: doclint.config.CompiledPolicy, s: doclint.workspace.Selec
 
 priv fn push_paths(mut out: str, paths: Vec<doclint.RepoPath>) { for p in paths { out.push("      ${p.as_str()}\n") } }
 
-pub fn explain_text(p: doclint.config.CompiledPolicy, s: doclint.workspace.Selection, list_files: bool, semantic: bool) -> str {
+priv fn explain_text(p: doclint.config.CompiledPolicy, s: doclint.workspace.Selection, list_files: bool, semantic: bool) -> str {
     let out = "targets: ${s.targets.len()} file(s)\n"
     match s.diff {
         .Changed(c) => out.push("diff base: ${c.paths.len()} changed path(s)\n"),
         .NotRequested => out.push("diff base: none (change state does not narrow the targets)\n"),
     }
     out.push("\nkinds:\n")
-    let names: Vec<str> = []
+    let names: Vec<str> = [k.name.clone() for k in p.kinds]
     let width: u64 = 0
-    for k in p.kinds { names.push(k.name.clone()) }
     names.push("(unclassified)")
     for n in names { width = std.num.max(width, n.len()) }
     let groups = kind_paths(p, s)
     for i in 0..groups.len() {
         let scope = if i < p.kinds.len() { p.kinds[i].scope.name() } else { "live" }
-        out.push("  ${pad_chars(names[i], width)}  ${pad_chars(scope, 7)}  ${groups[i].len()} file(s)\n")
+        out.push("  ${doclint.text.pad(names[i], width)}  ${doclint.text.pad(scope, 7)}  ${groups[i].len()} file(s)\n")
         if list_files { push_paths(mut out, groups[i]) }
     }
     out.push("\nrules:\n")
@@ -229,7 +220,7 @@ pub fn explain_text(p: doclint.config.CompiledPolicy, s: doclint.workspace.Selec
             .NeedsDiffBase => if frozen { "not run without --diff-base" } else { "matches ${paths.len()} $subject; not run without --diff-base" },
             .NotExecuted => "matches ${paths.len()} $subject; not run without --semantic",
         }
-        out.push("  ${pad_chars(r.id, ids)}  ${pad_chars(single_line(r.state.message()), states)}  $how\n")
+        out.push("  ${doclint.text.pad(r.id, ids)}  ${doclint.text.pad(single_line(r.state.message()), states)}  $how\n")
         if list_files { push_paths(mut out, paths) }
     }
     out

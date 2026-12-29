@@ -48,28 +48,6 @@ priv fn trailing_slash(o: doclint.workspace.LinkOutcome) -> bool {
 /// Position of a frontmatter line; YAML entries carry a line but no column.
 priv fn at_line(line: u64) -> doclint.Position { doclint.Position.at(line, 1) }
 
-/// First line of `s` as Rust's `str::lines` cuts it.
-priv fn first_line(s: view str) -> view str {
-    let .Some(end) = doclint.text.find_byte(s, '\n', 0) else { return s }
-    let stop = if end > 0 && s.byte(end - 1) == '\r' { end - 1 } else { end }
-    doclint.text.cut(s, 0, stop)
-}
-
-/// First line of `s`, shortened to fit a one-line message.
-priv fn excerpt(s: str) -> str {
-    let shown = ""
-    let count: u64 = 0
-    for c in first_line(s).chars() {
-        if count == 60 { break }
-        shown.push_scalar(c)
-        count += 1
-    }
-    if shown.len() < s.len() { shown.push("…") }
-    shown
-}
-
-priv fn trimmed(s: view str) -> view str { doclint.text.trim(s) }
-
 /// Body lines of `doc` outside code blocks, line break included.
 priv fn prose_lines(doc: doclint.workspace.LoadedDoc) -> Vec<doclint.text.Range> {
     let out: Vec<doclint.text.Range> = []
@@ -81,9 +59,7 @@ priv fn prose_lines(doc: doclint.workspace.LoadedDoc) -> Vec<doclint.text.Range>
             _ => body.to,
         }
         let line = doclint.text.range(from, to)
-        let in_code = false
-        for block in doc.parsed.code_blocks { if block.span.bytes.overlaps(line) { in_code = true } }
-        if !in_code { out.push(line) }
+        if !doc.parsed.code_blocks.any({ block => block.span.bytes.overlaps(line) }) { out.push(line) }
         from = to
     }
     out

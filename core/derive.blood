@@ -39,6 +39,7 @@ priv fn fieldless(s: std.meta.Schema, wanted_by: str) -> Vec<std.meta.Variant> f
 }
 
 /// What sets one built-in rule apart, written on its variant. The defaults are what most rules have.
+@derive(Copy)
 pub struct BuiltinRuleAttrs {
     pub tier: RuleTier = .Tier1
     pub scope: DocScope = .Live

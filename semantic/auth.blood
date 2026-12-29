@@ -64,7 +64,7 @@ pub layer Browser.System: Browser needs { std.sys.Process } {
         options.stdout = .Null
         options.stderr = .Null
         options.detached = true
-        let child = std.sys.spawn_io(cmd, options) catch { _ => { return false } }
+        let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => { return false } }
         // The browser outlives this process.
         match move std.sys.IoChild.detach(move child) {
             .Ok(_) => {},
@@ -94,22 +94,21 @@ pub fn exchange_code(e: Endpoint, code: str, pkce: PkcePair) -> ApiKey needs { T
 }
 
 priv fn say(text: str) needs { std.sys.Stdio } fails { AuthError } {
-    std.sys.Stdio.write_out(text) catch { std.sys.IoError { kind, .. } => { fail .Output { source: doclint.git.io_text(std.sys.io(kind, "")) } } }
+    std.sys.Stdio.write_out(text) catch { e => { fail .Output { source: doclint.git.io_text(e) } } }
 }
 
-priv fn random_text(n: u64) -> str needs { std.sys.Random } fails { AuthError } {
-    base64url(std.sys.Random.bytes(n) catch { _ => { fail .Randomness } })
+priv fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { AuthError } {
+    std.sys.Random.bytes(n) catch { _ => { fail .Randomness } }
 }
 
 /// Runs the browser login against `e` and stores the resulting key.
 pub fn login(e: Endpoint, no_browser: bool, timeout_ns: u64) needs { Transport, Browser, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { AuthError } {
     let .Some(path) = auth_file_path() else { fail .ConfigDirUnavailable }
-    let entropy = std.sys.Random.bytes(32) catch { _ => { fail .Randomness } }
-    let pkce = PkcePair.from_entropy(entropy)
-    let state = random_text(16)?
-    let listener = bind_callback() catch { std.sys.IoError { kind, .. } => { fail .CallbackBind { source: doclint.git.io_text(std.sys.io(kind, "")) } } }
+    let pkce = PkcePair.from_entropy(random_bytes(32)?)
+    let state = base64url(random_bytes(16)?)
+    let listener = bind_callback() catch { why => { fail .CallbackBind { source: doclint.git.io_text(why) } } }
     defer std.sys.Net.close_quiet(move listener)
-    let port = std.sys.Net.local_port(listener) catch { std.sys.IoError { kind, .. } => { fail .CallbackBind { source: doclint.git.io_text(std.sys.io(kind, "")) } } }
+    let port = std.sys.Net.local_port(listener) catch { why => { fail .CallbackBind { source: doclint.git.io_text(why) } } }
     let url = authorization_url(e, "http://127.0.0.1:$port$CALLBACK_PATH", pkce, state)
 
     say("Open this URL in your browser to authenticate with OpenRouter:\n  $url\n")?
@@ -134,7 +133,7 @@ pub fn login(e: Endpoint, no_browser: bool, timeout_ns: u64) needs { Transport, 
 
 priv fn save_key(e: Endpoint, code: str, pkce: PkcePair, path: str) needs { Transport, std.sys.Fs } fails { AuthError } {
     let key = exchange_code(e, code, pkce)?
-    write_stored_key(path, key) catch { std.sys.IoError { kind, .. } => { fail .WriteStore { path: path.clone(), source: doclint.git.io_text(std.sys.io(kind, "")) } } }
+    write_stored_key(path, key) catch { why => { fail .WriteStore { path: path.clone(), source: doclint.git.io_text(why) } } }
 }
 
 /// Reports the credential source and the state of the stored file, never key text. A valid
@@ -181,8 +180,8 @@ pub fn logout() -> str needs { std.sys.Env, std.sys.Fs } fails { AuthError } {
         std.sys.Fs.remove(path)?
         true
     } catch {
-        std.sys.IoError { kind, .. } => {
-            if !(kind is .NotFound) { fail .RemoveStore { path, source: doclint.git.io_text(std.sys.io(kind, "")) } }
+        e => {
+            if !(e.kind is .NotFound) { fail .RemoveStore { path, source: doclint.git.io_text(e) } }
             false
         },
     }

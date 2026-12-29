@@ -63,53 +63,50 @@ pub fn FindingIdentity.canonical(id: FindingIdentity) -> str {
 }
 
 pub fn FindingIdentity.parse_canonical(raw: str) -> FindingIdentity fails { IdentityParseError } {
-    let p = raw.split(":")
-    let tag = p[0].clone()
-    let n = p.len() - 1
-    let known = ["doc", "link", "heading", "frontmatter", "filename_date", "match", "path_ref", "registry", "generated", "fact", "semantic"]
-    let found = false
-    for k in known { if k == tag { found = true } }
-    if !found { fail .UnknownTag(tag) }
-    if tag == "doc" {
-        if n != 0 { fail .WrongArity }
-        return .Document
+    let parts = raw.split(":")
+    let tag = parts[0].clone()
+    let count = parts.len() - 1
+    let wanted: u64 = match tag {
+        "doc" => 0,
+        "link" | "heading" | "frontmatter" | "filename_date" | "match" | "path_ref" | "registry" => 1,
+        "generated" => if count == 1 { 1 } else { 2 },
+        "fact" | "semantic" => 2,
+        _ => { fail .UnknownTag(tag) }
     }
-    if tag == "generated" {
-        if n == 1 { return .GeneratedBlock { marker: decode_component(p[1])?, item: .None } }
-        if n != 2 { fail .WrongArity }
-        return .GeneratedBlock { marker: decode_component(p[1])?, item: .Some(decode_component(p[2])?) }
-    }
-    if tag == "fact" {
-        if n != 2 { fail .WrongArity }
-        return .FactEdge { relation: decode_component(p[1])?, target: decode_component(p[2])? }
-    }
+    if count != wanted { fail .WrongArity }
+    if count == 0 { return .Document }
     if tag == "semantic" {
-        if n != 2 { fail .WrongArity }
-        let .Some(mode) = SemanticMode.from_name(p[1]) else { fail .UnknownSemanticMode(p[1].clone()) }
-        return .SemanticItem { mode, subject: decode_component(p[2])? }
+        let .Some(mode) = SemanticMode.from_name(parts[1]) else { fail .UnknownSemanticMode(parts[1].clone()) }
+        return .SemanticItem { mode, subject: decode_component(parts[2])? }
     }
-    if n != 1 { fail .WrongArity }
-    let v = decode_component(p[1])?
-    if tag == "link" { return .LinkTarget(v) }
-    if tag == "heading" { return .Heading(v) }
-    if tag == "frontmatter" { return .FrontmatterField(v) }
-    if tag == "filename_date" { return .FilenameDate(v) }
-    if tag == "match" { return .TextMatch(v) }
-    if tag == "path_ref" { return .PathRef(v) }
-    .RegistryEntry(v)
+    let first = decode_component(parts[1])?
+    let second: Option<str> = if count == 2 { .Some(decode_component(parts[2])?) } else { .None }
+    match tag {
+        "link" => .LinkTarget(first),
+        "heading" => .Heading(first),
+        "frontmatter" => .FrontmatterField(first),
+        "filename_date" => .FilenameDate(first),
+        "match" => .TextMatch(first),
+        "path_ref" => .PathRef(first),
+        "generated" => .GeneratedBlock { marker: first, item: second },
+        "fact" => .FactEdge { relation: first, target: second ?? "" },
+        _ => .RegistryEntry(first),
+    }
 }
 
 /// Escapes the delimiters of baseline records (`%`, `:`, `|`, CR, LF, NUL).
 pub fn encode_component(raw: str) -> str {
     let out = std.text.with_capacity(raw.len())
     for c in raw.chars() {
-        if c == '%' { out.push("%25") }
-        else if c == ':' { out.push("%3A") }
-        else if c == '|' { out.push("%7C") }
-        else if c == '\r' { out.push("%0D") }
-        else if c == '\n' { out.push("%0A") }
-        else if c == '\0' { out.push("%00") }
-        else { out.push_scalar(c) }
+        match c {
+            '%' => out.push("%25"),
+            ':' => out.push("%3A"),
+            '|' => out.push("%7C"),
+            '\r' => out.push("%0D"),
+            '\n' => out.push("%0A"),
+            '\0' => out.push("%00"),
+            _ => out.push_char(c),
+        }
     }
     out
 }

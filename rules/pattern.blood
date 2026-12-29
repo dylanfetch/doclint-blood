@@ -41,7 +41,7 @@ priv fn part_text(doc: doclint.workspace.LoadedDoc, at: doclint.text.Range) -> S
     let written = doclint.text.cut(doc.source, at.from, at.to)
     let gaps: Vec<doclint.text.Range> = []
     for e in doc.exceptions {
-        if !(e.excuse is .Valid { .. }) || !starts_in(at, e.bytes) { continue }
+        if !(e.excuse is .Valid) || !starts_in(at, e.bytes) { continue }
         let from = e.bytes.from - at.from
         while from > 0 && (written.byte(from - 1) == ' ' || written.byte(from - 1) == '\t') { from -= 1 }
         gaps.push(doclint.text.range(from, e.bytes.to - at.from))
@@ -215,7 +215,7 @@ priv fn address_end(s: str, from: u64, cell: bool) -> u64 {
     let to = from
     while to < s.len() {
         let d = std.text.decode_char(s, to)
-        if doclint.text.is_space(d.c) || d.c == '<' || d.c == '>' || d.c == '"' || d.c == '`' { break }
+        if std.text.is_whitespace(d.c) || d.c == '<' || d.c == '>' || d.c == '"' || d.c == '`' { break }
         if cell && (d.c == '|' || d.c == ']') { break }
         to += d.len
     }
@@ -290,7 +290,7 @@ priv fn check_pattern(rule: doclint.config.PatternRule, doc: doclint.workspace.L
             // An empty match names no text to remove.
             if found.is_empty() { continue }
             let matched = doclint.text.cut(t.text, found.from, found.to)
-            let shown = excerpt(matched)
+            let shown = doclint.text.excerpt(matched)
             out.push(custom(rule.header, doc.path, Report {
                 position: search_position(t, doc, found.from), identity: .TextMatch(matched.to_owned()),
                 message: "`$shown` matches the forbidden pattern `$pattern`",

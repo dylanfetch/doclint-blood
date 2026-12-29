@@ -32,7 +32,7 @@ test "endpoints accept bare HTTPS and loopback origins" {
     ]
     for r in rows {
         let e = Endpoint.parse(r.0)?
-        assert e.origin() == r.1 && e.kind() == r.2
+        assert e.origin == r.1 && e.kind() == r.2
     }
     assert Endpoint.parse("https://openrouter.ai")? == Endpoint.openrouter()
     assert (try Endpoint.parse_loopback("https://openrouter.ai")) == .Err(.NotLoopback)

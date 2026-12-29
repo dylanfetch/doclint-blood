@@ -38,15 +38,12 @@ pub fn InlineException.excuses(e: InlineException, code: str, position: doclint.
 
 /// `true` when an inline exception hides a finding of `rule` at `position`.
 pub fn LoadedDoc.excuses(d: LoadedDoc, rule: str, position: doclint.Position) -> bool {
-    for e in d.exceptions { if e.excuses(rule, position) { return true } }
-    false
+    d.exceptions.any { e => e.excuses(rule, position) }
 }
 
-/// Bytes of the valid inline exceptions, now spaces in `source`, in source order.
-pub fn LoadedDoc.blanked(d: LoadedDoc) -> Vec<doclint.text.Range> { valid_bytes(d.exceptions) }
-
+/// Bytes of the valid ones, in source order.
 priv fn valid_bytes(exceptions: Vec<InlineException>) -> Vec<doclint.text.Range> {
-    [e.bytes for e in exceptions if e.excuse is .Valid { .. }]
+    [e.bytes for e in exceptions if e.excuse is .Valid]
 }
 
 /// Finds the exceptions of a parsed document and blanks the valid ones in `source` and
@@ -217,7 +214,7 @@ priv fn next_word(text: view str) -> (view str, view str) {
     let i: u64 = 0
     while i < text.len() {
         let d = std.text.decode_char(text, i)
-        if doclint.text.is_space(d.c) {
+        if std.text.is_whitespace(d.c) {
             return (doclint.text.cut(text, 0, i), doclint.text.tail(text, doclint.text.skip_space(text, i, text.len())))
         }
         i += d.len
@@ -231,7 +228,7 @@ priv fn next_content(source: str, from: u64) -> Option<u64> {
     let .Some(i) = line_break(source, from) else { return .None }
     while i < source.len() {
         let d = std.text.decode_char(source, i)
-        if d.c != '>' && !doclint.text.is_space(d.c) { return .Some(i) }
+        if d.c != '>' && !std.text.is_whitespace(d.c) { return .Some(i) }
         i += d.len
     }
     .None

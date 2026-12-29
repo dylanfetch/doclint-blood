@@ -3,7 +3,7 @@
 namespace doclint.cli
 
 /// Accepted occurrences by canonical record.
-pub struct Baseline { priv accepted: std.Map<str, u64> }
+pub struct Baseline { priv accepted: Map<str, u64> }
 
 priv fn record_of(f: doclint.Finding) -> str {
     "${f.code.code()}|${doclint.encode_component(f.file.as_str())}|${f.identity.canonical()}"
@@ -22,7 +22,7 @@ priv fn check_record(line: str) fails { CliError } {
 }
 
 pub fn Baseline.parse(path: str, source: str) -> Baseline fails { CliError } {
-    let accepted: std.Map<str, u64> = Map.new()
+    let accepted: Map<str, u64> = Map.new()
     let lines = source.split("\n")
     // As `str::lines`: a final newline ends the last record instead of starting one.
     if lines[lines.len() - 1].is_empty() { lines.truncate(lines.len() - 1) }

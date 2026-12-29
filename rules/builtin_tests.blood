@@ -58,7 +58,7 @@ test "scalars and names print like Rust" {
         (123456789.125, "123456789.125"), (1e16, "10000000000000000"), (2.5e-10, "0.00000000025"), (-2.5, "-2.5"),
         (12345678901234567890.0, "12345678901234567000"),
     ]
-    for c in floats { assert plain_float(c.0) == c.1 }
+    for c in floats { assert doclint.text.plain_float(c.0) == c.1 }
     assert scalar_text(.Bool(true)) == .Some("true") && scalar_text(.Int(-3)) == .Some("-3") && scalar_text(.Null) == .None
     assert rename_remedy("2026-99-99-x.md", false, "date", "2026-01-02") == "rename the file to start with its `date` date, such as `2026-01-02-x.md`"
     assert rename_remedy("note.md", false, "date", "YYYY-MM-DD") == "rename the file to start with its `date` date, such as `YYYY-MM-DD-note.md`"
