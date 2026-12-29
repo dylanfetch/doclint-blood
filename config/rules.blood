@@ -92,7 +92,7 @@ priv fn compile_vocabulary(raw: Node, move header: RuleHeader, context: str) -> 
     let skip: std.BTreeSet<str> = std.BTreeSet.new()
     for t in raw.list("skip") {
         require_non_blank(t, "$context.skip")?
-        let _ = skip.insert(lowercase(doclint.text.trim(t)))
+        let _ = skip.insert(doclint.markdown.lowercase(doclint.text.trim(t)))
     }
     VocabularyRule {
         header: move header, docs, source: move source, skip,
