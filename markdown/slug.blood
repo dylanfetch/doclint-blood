@@ -52,6 +52,9 @@ priv fn is_slug_char(c: u32) -> bool {
         || (c >= 0xFE4D && c <= 0xFE4F) || c == 0xFF3F
 }
 
+/// Rust's `char::is_lowercase`.
+pub fn is_lowercase(c: u32) -> bool { doclint.text.in_ranges(LOWERCASE, c) }
+
 /// Rust's `str::to_lowercase`, which maps `İ` to two scalars and a final `Σ` to `ς`.
 pub fn lowercase(s: str) -> str {
     if std.text.is_ascii(s) { return doclint.text.ascii_lower(s) }

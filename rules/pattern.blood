@@ -268,7 +268,10 @@ priv fn is_host_name(host: str) -> bool {
 
 /// Reports every match of a banned pattern, or one finding for a required pattern that matches
 /// nowhere in the searched text.
-priv fn check_pattern(rule: doclint.config.PatternRule, doc: doclint.workspace.LoadedDoc, mut out: Vec<doclint.Finding>) {
+///
+/// A rule that checks only new text compares with the sentences `known` from before the change, and
+/// reports nothing without them.
+priv fn check_pattern(rule: doclint.config.PatternRule, doc: doclint.workspace.LoadedDoc, known: Option<Set<str>>, mut out: Vec<doclint.Finding>) {
     let pattern: view str = rule.source
     let skip = Skip {
         code_blocks: rule.exclude_code_blocks, inline_code: rule.exclude_inline_code,
@@ -281,9 +284,13 @@ priv fn check_pattern(rule: doclint.config.PatternRule, doc: doclint.workspace.L
         let t = part_text(doc, part)
         if !regex.is_match(rule.regex, t.text) { continue }
         skip_parts(mut t, doc, skip)
-        let hits = search(t, rule.regex, if rule.require { 1 } else { std.u64.MAX })
-        if rule.require {
+        let hits = search(t, rule.regex, if rule.expectation is .Require { 1 } else { std.u64.MAX })
+        if rule.expectation is .Require {
             if !hits.is_empty() { return }
+            continue
+        }
+        if rule.expectation is .ForbidInNewText {
+            if known is .Some(old) { check_new_sentences(rule, doc, t, hits, old, mut out) }
             continue
         }
         for found in hits {
@@ -298,11 +305,37 @@ priv fn check_pattern(rule: doclint.config.PatternRule, doc: doclint.workspace.L
             }))
         }
     }
-    if rule.require {
+    if rule.expectation is .Require {
         out.push(custom(rule.header, doc.path, Report {
             position: .Document, identity: .TextMatch(pattern.to_owned()),
             message: "nothing in the document matches the required pattern `$pattern`",
             remedy: "add text that matches `$pattern`",
         }))
+    }
+}
+
+/// Reports every sentence of `t` that one of `hits` touches and that is not `known`, once each, where
+/// the match first touches it.
+priv fn check_new_sentences(rule: doclint.config.PatternRule, doc: doclint.workspace.LoadedDoc, t: SearchText, hits: Vec<doclint.text.Range>, known: Set<str>, mut out: Vec<doclint.Finding>) {
+    let sentences = sentences_of(t, doc)
+    // Matches come in text order, so a sentence before `next` is settled.
+    let next: u64 = 0
+    for found in hits {
+        if found.is_empty() { continue }
+        while next < sentences.len() && sentences[next].at.to <= found.from { next += 1 }
+        while next < sentences.len() && sentences[next].at.from < found.to {
+            let s = sentences[next].clone()
+            next += 1
+            if known.contains(s.normalized) { continue }
+            let (matched, quoted) = touched_part(s, t.text, found)
+            out.push(custom(rule.header, doc.path, Report {
+                position: search_position(t, doc, std.num.max(found.from, s.at.from)), identity: .TextMatch(s.normalized.clone()),
+                message: "new text matches the forbidden pattern `${rule.source}`",
+                remedy: "remove or rewrite the quoted sentence",
+                detail: ": \"${quote_around(s.normalized, quoted)}\"",
+                // A match on whitespace or a line break alone has nothing to show.
+                evidence: if matched.is_empty() { .None } else { .Some(.Matched(matched)) },
+            }))
+        }
     }
 }

@@ -1,14 +1,95 @@
 /// Second half of `[[rules.path_refs]]`: whether a written reference names something.
 namespace doclint.rules
 
-/// What to report about one reference, if anything.
+/// References of one document under one rule, by their numbers.
+priv struct DocRefs { doc: u64, rule: u64, refs: Vec<Written> }
+
+/// The references of every target under every `path_refs` rule that applies to it.
+priv fn gather_refs(run: Run, targets: Vec<u64>) -> Vec<DocRefs> needs { std.tasks.Tasks } {
+    let policy: view doclint.config.CompiledPolicy = run.policy
+    if !policy.custom_rules.any({ r => r is .PathRefs(_) }) { return [] }
+    let per_doc = std.tasks.par_map_dynamic(targets, DOC_BATCH) { at =>
+        let doc: view doclint.workspace.LoadedDoc = run.docs.docs[at]
+        let place = policy.for_doc(doc.path)
+        let found: Vec<DocRefs> = []
+        for number in 0..policy.custom_rules.len() {
+            let .PathRefs(rule) = policy.custom_rules[number] else { continue }
+            if !place.custom_applies(policy, number, doc.path) { continue }
+            let refs = written_refs(rule, doc, place.builtin_applies(policy, .Lnk001))
+            if !refs.is_empty() { found.push(DocRefs { doc: at, rule: number, refs }) }
+        }
+        found
+    }
+    let out: Vec<DocRefs> = []
+    for found in move per_doc { out.append_move(move found) }
+    out
+}
+
+/// A defective reference, before a `prefix_roots` entry is looked for.
+priv struct Defective { report: Report, missing: Option<PathRef> }
+
+/// Reports the references that name nothing, or a file where a directory is spelled, and those that
+/// climb out.
+priv fn report_refs(run: Run, all: Vec<DocRefs>, mut out: Vec<doclint.Finding>) needs { doclint.workspace.Paths, doclint.git.Ignores, std.tasks.Tasks } fails { doclint.workspace.WorkspaceError } {
+    if all.is_empty() { return }
+    expect_questions(run, all, false)?
+    let settled = std.tasks.par_map_dynamic(all, DOC_BATCH) { of => try settle_all(run, of) }
+    let mappings = new_mappings(run)
+    for i in 0..all.len() {
+        let .PathRefs(rule) = run.policy.custom_rules[all[i].rule] else { continue }
+        let file: view doclint.RepoPath = run.docs.docs[all[i].doc].path
+        for defect in settled[i].clone()? { out.push(custom(rule.header, file, complete_report(mut mappings, rule, defect))) }
+    }
+}
+
+priv fn settle_all(run: Run, of: DocRefs) -> Vec<Defective> needs { doclint.workspace.Paths, doclint.git.Ignores } fails { doclint.workspace.WorkspaceError } {
+    let out: Vec<Defective> = []
+    for found in of.refs {
+        match found {
+            .Place(r) => { if settle(run, r)? is .Some(d) { out.push(d.clone()) } }
+            .Outside(report) => out.push(Defective { report: report.clone(), missing: .None }),
+            .Exempted(_) | .ExemptedOutside => {}
+        }
+    }
+    out
+}
+
+/// How many more references would be reported if `ignore_paths` did not exempt them.
+///
+/// One that the disk cannot answer for is not counted, and when Git fails, only those that climb out
+/// are.
+priv fn count_exempted(run: Run, all: Vec<DocRefs>) -> u64 needs { doclint.workspace.Paths, doclint.git.Ignores, std.tasks.Tasks } {
+    let outside: u64 = 0
+    let exempted: Vec<PathRef> = []
+    for of in all {
+        for found in of.refs {
+            match found { .ExemptedOutside => { outside += 1 }, .Exempted(r) => exempted.push(r.clone()), _ => {} }
+        }
+    }
+    if exempted.is_empty() { return outside }
+    if (try expect_questions(run, all, true)).is_err() { return outside }
+    let defective: u64 = 0
+    for r in exempted {
+        let known = ((try is_reference(run.ix, r.first_dirs)).ok() ?? false) && (try run.ix.kind(r.target)).is_ok() && beside(run.ix, r).is_ok()
+        if !known { continue }
+        // Both places are known, so only Git can fail here.
+        let .Ok(verdict) = try judge(run, r) else { return outside }
+        if verdict.is_some() { defective += 1 }
+    }
+    outside + defective
+}
+
+/// What a defective reference means, and what is there.
+priv struct Verdict { target: doclint.RepoPath, kind: doclint.workspace.PathKind }
+
+/// Whether a reference is reported: `None` when it is fine, or no reference at all.
 ///
 /// A reference is fine when a place it may name holds what it spells, or when Git ignores one of
 /// those places. Git is asked only once nothing fits, so a run where every reference holds starts
 /// none. Only a confirmed absence is a finding; a question that Git or the disk cannot answer is
 /// an error.
-priv fn settle(run: Run, doc: doclint.workspace.LoadedDoc, r: PathRef) -> Option<Report> needs { doclint.workspace.Paths, doclint.git.Ignores } fails { doclint.workspace.WorkspaceError } {
-    if r.spelling == .Unanchored && !is_anchored(run.ix, doc.path, r)? { return .None }
+priv fn judge(run: Run, r: PathRef) -> Option<Verdict> needs { doclint.workspace.Paths, doclint.git.Ignores } fails { doclint.workspace.WorkspaceError } {
+    if !is_reference(run.ix, r.first_dirs)? { return .None }
     let at_target = try run.ix.kind(r.target)
     if at_target is .Ok(kind) && accepts(r.spelling, kind) { return .None }
     let near = beside(run.ix, r)
@@ -21,8 +102,15 @@ priv fn settle(run: Run, doc: doclint.workspace.LoadedDoc, r: PathRef) -> Option
         (kind, _, _) => (r.target.clone(), kind),
     }
     if kind is .File && r.spelling != .Directory { return .None }
+    .Some(Verdict { target, kind })
+}
+
+/// What to report about one reference, if anything.
+priv fn settle(run: Run, r: PathRef) -> Option<Defective> needs { doclint.workspace.Paths, doclint.git.Ignores } fails { doclint.workspace.WorkspaceError } {
+    let .Some(Verdict { target, kind }) = judge(run, r)? else { return .None }
     let shown: view str = target.as_str()
-    let (problem, remedy) = if kind is .File {
+    let is_missing = !(kind is .File)
+    let (problem, remedy) = if !is_missing {
         ("is a file, not a directory", "drop the trailing `/`, or name the directory")
     } else if r.spelling == .Directory {
         ("does not exist", "fix the path, or create the directory `$shown`")
@@ -31,7 +119,8 @@ priv fn settle(run: Run, doc: doclint.workspace.LoadedDoc, r: PathRef) -> Option
     }
     // A shorthand or an unnormalized spelling is shown with the path it names.
     let named = if doclint.text.trim_end_matches(r.written, "/") == shown { "" } else { " (`$shown`)" }
-    .Some(Report { position: r.position, identity: .PathRef(r.written.clone()), message: "path `${r.written}`$named $problem", remedy })
+    let report = Report { position: r.position, identity: .PathRef(r.written.clone()), message: "path `${r.written}`$named $problem", remedy }
+    .Some(Defective { report, missing: if is_missing { .Some(r.clone()) } else { .None } })
 }
 
 /// What the place beside the document holds; `Missing` when the reference names none.
@@ -39,15 +128,12 @@ priv fn beside(ix: doclint.workspace.PathIndex, r: PathRef) -> Result<doclint.wo
     match r.beside { .Some(place) => try ix.kind(place), .None => .Ok(.Missing) }
 }
 
-/// Whether an unanchored reference starts at an existing directory. One confirmed directory is
-/// enough, whatever the other lookup says.
-priv fn is_anchored(ix: doclint.workspace.PathIndex, file: doclint.RepoPath, r: PathRef) -> bool needs { doclint.workspace.Paths } fails { doclint.workspace.WorkspaceError } {
-    let whole: view str = r.target.as_str()
-    let first = doclint.text.cut(whole, 0, doclint.text.find(whole, "/") ?? whole.len())
-    let from_doc: Option<doclint.RepoPath> = if r.beside is .Some(_) { (try file.resolve_relative(first)).ok() } else { .None }
+/// `true` when text with these `PathRef.first_dirs` is a reference: nothing depends on them, or one
+/// exists. One confirmed directory is enough, whatever the other lookup says.
+priv fn is_reference(ix: doclint.workspace.PathIndex, first_dirs: Option<Vec<doclint.RepoPath>>) -> bool needs { doclint.workspace.Paths } fails { doclint.workspace.WorkspaceError } {
+    let .Some(dirs) = first_dirs else { return true }
     let unsure: Option<doclint.workspace.WorkspaceError> = .None
-    for start in [(try doclint.RepoPath.parse(first)).ok(), from_doc] {
-        let .Some(dir) = start else { continue }
+    for dir in dirs {
         let kind = ix.kind(dir) catch { e => {
             if unsure.is_none() { unsure = .Some(e) }
             .Missing
@@ -58,16 +144,35 @@ priv fn is_anchored(ix: doclint.workspace.PathIndex, file: doclint.RepoPath, r: 
     false
 }
 
-/// What the references of `doc` that name nothing on disk will ask Git. One that the disk refuses
-/// to look at is left to `settle`, which reports it.
-priv fn path_questions(run: Run, rule: doclint.config.PathRefsRule, doc: doclint.workspace.LoadedDoc, reported: bool, mut out: Vec<doclint.git.IgnoreQuery>) needs { doclint.workspace.Paths } {
-    for found in written_refs(rule, doc, reported) {
-        let .Place(r) = found else { continue }
-        if r.spelling == .Unanchored && !((try is_anchored(run.ix, doc.path, r)).ok() ?? false) { continue }
-        if (try run.ix.kind(r.target)) is .Ok(kind) && accepts(r.spelling, kind) { continue }
-        if beside(run.ix, r) is .Ok(kind) && accepts(r.spelling, kind) { continue }
-        out.append_move(questions(r))
+/// Announces what the references that name nothing on disk will ask Git: the `exempted` ones, or the
+/// others.
+///
+/// This looks up the first directory of every reference, so a failure there comes before any other of
+/// the run. For an exempted one it only means that nothing is asked.
+priv fn expect_questions(run: Run, all: Vec<DocRefs>, exempted: bool) needs { doclint.workspace.Paths, doclint.git.Ignores, std.tasks.Tasks } fails { doclint.workspace.WorkspaceError } {
+    let asked = std.tasks.par_map_dynamic(all, DOC_BATCH) { of => try questions_in(run, of, exempted) }
+    let out: Vec<doclint.git.IgnoreQuery> = []
+    for some in move asked { out.append_move((move some)?) }
+    doclint.git.Ignores.expect(out)
+}
+
+priv fn questions_in(run: Run, of: DocRefs, exempted: bool) -> Vec<doclint.git.IgnoreQuery> needs { doclint.workspace.Paths } fails { doclint.workspace.WorkspaceError } {
+    let out: Vec<doclint.git.IgnoreQuery> = []
+    for found in of.refs {
+        match found {
+            .Place(r) if !exempted => { if is_reference(run.ix, r.first_dirs)? { add_questions(run, r, mut out) } }
+            .Exempted(r) if exempted => { if (try is_reference(run.ix, r.first_dirs)).ok() ?? false { add_questions(run, r, mut out) } }
+            _ => {}
+        }
     }
+    out
+}
+
+/// Adds nothing for a reference that holds.
+priv fn add_questions(run: Run, r: PathRef, mut out: Vec<doclint.git.IgnoreQuery>) needs { doclint.workspace.Paths } {
+    if (try run.ix.kind(r.target)) is .Ok(kind) && accepts(r.spelling, kind) { return }
+    if beside(run.ix, r) is .Ok(kind) && accepts(r.spelling, kind) { return }
+    out.append_move(questions(r))
 }
 
 /// Every place `r` may name, as a file or, where it may be one, as a directory.
@@ -104,4 +209,41 @@ priv fn first_tracked(files: Vec<doclint.RepoPath>, ranked: Vec<u64>) -> Vec<str
         if !doclint.git.Ignores.ignored(files[at], false)? { out.push(path_text(files[at])) }
     }
     out
+}
+
+/// The `ignore_paths` globs of one rule that no reference is known to need, in config order.
+pub struct IdleExemptions {
+    /// Globs that match no reference.
+    pub unused: Vec<str>
+    /// Globs that match only text that may be no reference, with why the lookup of its first directory
+    /// failed.
+    pub unknown: Vec<(str, str)>
+}
+
+/// Judges the `ignore_paths` globs of `rule` by the references in `documents`, the loaded documents it
+/// runs on. Whether a referenced path exists plays no part.
+pub fn idle_exemptions(policy: doclint.config.CompiledPolicy, ix: doclint.workspace.PathIndex, docs: doclint.workspace.LoadedDocs, rule: doclint.config.PathRefsRule, documents: Vec<doclint.RepoPath>) -> IdleExemptions needs { doclint.workspace.Paths } fails { doclint.workspace.WorkspaceError } {
+    let used: Set<u64> = Set.new()
+    let failed: Map<u64, str> = Map.new()
+    for path in documents {
+        let .Some(at) = docs.find(path) else { fail not_loaded(path) }
+        let doc: view doclint.workspace.LoadedDoc = docs.docs[at]
+        for found in all_refs(rule, doc, policy.for_doc(path).builtin_applies(policy, .Lnk001)) {
+            let globs = rule.ignore_paths.matching_from(0, exemptible(found.written))
+            if globs.all({ g => used.contains(g) }) { continue }
+            let first_dirs: Option<Vec<doclint.RepoPath>> = if found.reference is .Path { first_dirs, .. } { first_dirs.clone() } else { .None }
+            match try is_reference(ix, first_dirs) {
+                .Ok(true) => { for g in globs { used.insert(g) } }
+                .Ok(false) => {}
+                .Err(e) => { for g in globs { if !failed.contains(g) { failed.insert(g, e.message()) } } }
+            }
+        }
+    }
+    let idle = IdleExemptions { unused: [], unknown: [] }
+    for i in 0..rule.ignore_paths.patterns.len() {
+        if used.contains(i) { continue }
+        let glob = rule.ignore_paths.patterns[i].clone()
+        match failed.lookup(i) { .Some(why) => idle.unknown.push((glob, why)), .None => idle.unused.push(glob) }
+    }
+    idle
 }

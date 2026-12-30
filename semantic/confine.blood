@@ -1,0 +1,42 @@
+/// Keeps a Tier 3 run inside the lint root (`src/semantic/confine.rs`).
+///
+/// `settings.semantic.enabled` lets a checkout start a run that nobody asked for on the command line.
+/// Git can store a symbolic link, so without these checks a checkout could send a file from elsewhere
+/// on the machine, or have the cache write to one.
+namespace doclint.semantic
+
+/// Fails when a document `items` would send is really a file outside `root`.
+priv fn require_documents_inside(root: str, docs: Vec<doclint.workspace.LoadedDoc>, items: Vec<Item>) needs { std.sys.Fs } fails { SemanticError } {
+    let sent: std.BTreeSet<doclint.RepoPath> = std.BTreeSet.new()
+    for item in items { for at in item.input.documents() { sent.insert(docs[at].path.clone()) } }
+    if sent.is_empty() { return }
+    let inside = real_path(root)?
+    if !inside.ends_with("/") { inside.push("/") }
+    for path in sent.to_vec_cloned() {
+        if !real_path(doclint.git.on_disk(root, path.as_str()))?.starts_with(inside) {
+            fail SemanticError { message: "nothing was sent: `${path.as_str()}` leads to a file outside the lint root, which a semantic rule must not send; leave it out with `extend_ignore` in `[settings]`" }
+        }
+    }
+}
+
+priv fn real_path(path: str) -> str needs { std.sys.Fs } fails { SemanticError } {
+    // `resolve` accepts a path whose end is missing, so that is asked first.
+    try {
+        let _ = std.sys.Fs.stat(path)?
+        std.sys.Fs.resolve(path)?
+    } catch { e => {
+        fail SemanticError { message: "nothing was sent: cannot tell whether `$path` is inside the lint root: ${doclint.git.io_text(e)}" }
+    } }
+}
+
+/// Fails when the decision cache below `root`, or a directory that holds it, is a symbolic link. A
+/// part that is missing or cannot be examined is left to the cache itself.
+priv fn require_own_cache(root: str) needs { std.sys.Fs } fails { SemanticError } {
+    let path = root.clone()
+    for part in CACHE_FILE.split("/") {
+        path = doclint.git.on_disk(path, part)
+        if (try std.sys.Fs.lstat(path)) is .Ok(found) && found.kind is .Symlink {
+            fail SemanticError { message: "nothing was sent: `$path` is a symbolic link, and the decision cache must not be written through one; remove the link" }
+        }
+    }
+}

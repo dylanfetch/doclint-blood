@@ -111,14 +111,13 @@ priv fn CompiledPolicy.subject_named(p: CompiledPolicy, code: str) -> Option<Sub
     .None
 }
 
-/// Whether a deterministic check of the whole tree finds everything the rule `code` could report. A
-/// baseline entry it does not match is then stale, and an `ignore_rules` entry that hides nothing
-/// from it is unneeded.
+/// Whether a deterministic check of the whole tree finds everything the rule `code` could report. An
+/// `ignore_rules` entry that hides nothing from it is then unneeded.
 ///
-/// `FRZ001` reports only under `--diff-base`, and a semantic rule runs only under `--semantic` and
-/// may stop early. A rule that is off or no longer configured reports nothing, which settles it.
+/// `FRZ001` and a pattern rule with `only_new_text` report only under `--diff-base`, and a semantic
+/// rule runs only in a Tier 3 run and may stop early. A rule that is off or no longer configured reports nothing, which settles it.
 pub fn CompiledPolicy.whole_tree_settles(p: CompiledPolicy, code: str) -> bool {
-    code != doclint.BuiltinRule.Frz001.code() && !p.custom_rules.any({ r => r is .Semantic(x) && x.header.id == code })
+    code != doclint.BuiltinRule.Frz001.code() && !p.custom_rules.any({ r => (r is .Semantic(_) || r.checks_only_new_text()) && r.header().id == code })
 }
 
 priv fn applies_to(r: CustomRule, path: doclint.RepoPath) -> bool {
@@ -191,6 +190,14 @@ pub fn SemanticContext.mode(c: SemanticContext) -> doclint.SemanticMode {
     match c {
         .Doc => .Doc, .Diff => .Diff, .LinkedPair => .LinkedPair,
         .SharedEntityPair => .SharedEntityPair, .ClaimCitation => .ClaimCitation,
+    }
+}
+
+/// `true` for a mode that follows links, when its `targets` accept `path` as the linked document.
+pub fn SemanticContext.follows_links_to(c: SemanticContext, path: doclint.RepoPath) -> bool {
+    match c {
+        .LinkedPair { targets } | .ClaimCitation { targets } => match targets { .Some(globs) => globs.matches(path), .None => true },
+        .Doc | .Diff | .SharedEntityPair { .. } => false,
     }
 }
 
@@ -292,7 +299,7 @@ pub fn CompiledPolicy.rule_summaries(p: CompiledPolicy) -> Vec<RuleInfo> {
         out.push(RuleInfo {
             id: header.id.clone(), builtin: .None, custom: .Some(i), tier: tier_of(p.custom_rules[i]),
             severity: header.severity, summary: custom_summary(p.custom_rules[i]),
-            state: summarize(p, .Custom(i), conditions_of(p.custom_rules[i])),
+            state: summarize(p, .Custom(i), conditions_of(p.custom_rules[i], p.semantic.enabled)),
         })
     }
     out
@@ -313,7 +320,11 @@ priv fn custom_summary(r: CustomRule) -> str {
     if header.description is .Some(d) { return d.clone() }
     if header.message is .Some(m) { return m.clone() }
     match r {
-        .Pattern(x) => if x.require { "Required pattern `${x.source}`" } else { "Forbidden pattern `${x.source}`" },
+        .Pattern(x) => match x.expectation {
+            .Forbid => "Forbidden pattern `${x.source}`",
+            .ForbidInNewText => "Forbidden pattern `${x.source}` in new text",
+            .Require => "Required pattern `${x.source}`",
+        },
         .Vocabulary(_) => "Controlled vocabulary",
         .PathRefs(_) => "Backticked repository paths must exist",
         .Registry(x) => registry_summary(x),
@@ -351,10 +362,19 @@ priv fn fact_summary(c: FactCheck) -> str {
     }
 }
 
-/// Conditions beyond rule selection under which the rule runs.
-priv fn conditions_of(r: CustomRule) -> Vec<str> {
+/// Conditions beyond rule selection under which the rule runs. `semantic_enabled` is
+/// `settings.semantic.enabled`.
+priv fn conditions_of(r: CustomRule, semantic_enabled: bool) -> Vec<str> {
     let out: Vec<str> = []
-    if r is .Semantic(x) { out.push(if x.context.mode() == .Diff { "requires --semantic and --diff-base" } else { "requires --semantic" }) }
+    if r is .Semantic(x) {
+        match (semantic_enabled, x.context.mode() == .Diff) {
+            (false, true) => out.push("requires --semantic and --diff-base"),
+            (false, false) => out.push("requires --semantic"),
+            (true, true) => out.push("requires --diff-base"),
+            (true, false) => {}
+        }
+    }
+    if r.checks_only_new_text() { out.push("requires --diff-base") }
     if r is .Registry(x) {
         out.push(match x.index { .One(i) => "index: ${i.as_str()}", .Each(g) => "index_glob: ${std.text.join(g.patterns, ", ")}" })
         if !x.exclude.is_empty() { out.push("exclude: ${std.text.join(x.exclude.patterns, ", ")}") }

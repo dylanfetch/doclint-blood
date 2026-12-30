@@ -18,6 +18,16 @@ pub enum Input {
     ClaimCitation { doc: u64, claim: doclint.text.Range, cited: u64 }
 }
 
+/// Documents whose text or path the request holds.
+pub fn Input.documents(in_: Input) -> Vec<u64> {
+    match in_ {
+        .Doc { doc } | .Diff { doc, .. } => [doc],
+        .LinkedPair { source, linked } => [source, linked],
+        .SharedEntityPair { left, right, .. } => [left, right],
+        .ClaimCitation { doc, cited, .. } => [doc, cited],
+    }
+}
+
 priv fn document_json(d: doclint.workspace.LoadedDoc) -> str {
     "{\"path\":${doclint.json.quote(d.path.as_str())},\"content\":${doclint.json.quote(d.source)}}"
 }
@@ -49,11 +59,16 @@ pub fn Input.instructions(in_: Input) -> str {
     }
 }
 
-/// One unit of Tier 3 work. `rule` indexes `policy.custom_rules`; `file` and `also` index the
+/// A semantic rule that a run evaluates, by its number in `policy.custom_rules`, with the model that
+/// judges its items.
+pub struct ActiveRule { pub rule: u64, pub model: ModelId }
+
+/// One unit of Tier 3 work. `rule` indexes `policy.custom_rules`; `file`, where a defect is reported, and `also` index the
 /// loaded documents. `also` is the second lint target of an entity pair, for which calibration
 /// counts the result as well. `subject` identifies the finding and never holds a line number.
 pub struct Item {
     pub rule: u64
+    pub model: ModelId
     pub mode: doclint.SemanticMode
     pub file: u64
     pub also: Option<u64>
@@ -70,8 +85,24 @@ priv fn hunk_header(patch: view str) -> view str {
     doclint.text.cut(line, 0, second + 2)
 }
 
-/// Finding for an item the model judged defective.
-pub fn Item.finding(item: Item, rule: doclint.config.SemanticRule, docs: Vec<doclint.workspace.LoadedDoc>) -> doclint.Finding {
+/// Quotes the first lines a hunk adds, as the end of a finding message; empty when it only removes
+/// text. The model judges the hunk as a whole, so no single line is to blame.
+priv fn added_text(patch: str) -> str {
+    let quoted: Vec<str> = []
+    let more: u64 = 0
+    let lines = doclint.text.pieces(patch, '\n')
+    for i in 1..lines.len() {
+        let text = doclint.text.trim(doclint.text.strip_prefix(lines[i], "+") ?? continue)
+        if text.is_empty() { continue }
+        if quoted.len() < 3 { quoted.push("\"${doclint.text.shortened(text, 200)}\"") } else { more += 1 }
+    }
+    if quoted.is_empty() { return "" }
+    let rest = if more == 0 { "" } else if more == 1 { " and 1 more line" } else { " and $more more lines" }
+    "; added text: ${std.text.join(quoted, ", ")}$rest"
+}
+
+/// Finding for an item the model judged defective with `score`.
+pub fn Item.finding(item: Item, score: Score, rule: doclint.config.SemanticRule, docs: Vec<doclint.workspace.LoadedDoc>) -> doclint.Finding {
     let (subject, fix): (str, str) = match item.input {
         .Doc => ("this document", "Revise the document"),
         .Diff { comparison, patch, .. } => ("the $comparison change `${hunk_header(patch)}`", "Amend the change"),
@@ -82,22 +113,27 @@ pub fn Item.finding(item: Item, rule: doclint.config.SemanticRule, docs: Vec<doc
         .ClaimCitation { doc, claim, cited } =>
             ("the claim `${doclint.text.excerpt(docs[doc].source[claim.from..claim.to])}` citing `${docs[cited].path.as_str()}`", "Correct the claim or its citation"),
     }
+    let detail = if item.input is .Diff { patch, .. } { added_text(patch) } else { "" }
     doclint.Finding {
         code: .Custom(rule.header.id.clone()),
         severity: rule.header.severity,
         file: docs[item.file].path.clone(),
         position: item.position,
-        message: rule.header.message.clone() ?? "semantic rule `${rule.header.id}` judged $subject defective: ${rule.when_true}",
+        message: doclint.with_detail(rule.header.message.clone() ?? "semantic rule `${rule.header.id}` judged $subject defective: ${rule.when_true}", detail),
         remedy: rule.header.remedy.clone() ?? "$fix until this holds: ${rule.when_false}",
         identity: .SemanticItem { mode: item.mode, subject: item.subject.clone() },
+        evidence: .Some(.Score(score)),
     }
 }
 
-/// Every item of the semantic rules numbered `rules`, in that order. Loads the peers they read
-/// beside the targets and, when a `diff` rule applies to some target, asks Git once for the
+/// Every item of the semantic `rules`, in that order. Loads the unchanged sources and the peers they
+/// read beside the targets and, when a `diff` rule applies to some target, asks Git once for the
 /// hunks since `diff_base`. A `diff` rule without a diff base assembles nothing.
-pub fn assemble(root: str, policy: doclint.config.CompiledPolicy, ix: doclint.workspace.PathIndex, mut docs: doclint.workspace.LoadedDocs, rules: Vec<u64>, diff_base: Option<str>) -> Vec<Item> needs { doclint.workspace.Sources, doclint.workspace.Paths, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { doclint.workspace.WorkspaceError } {
-    let extras = docs.rubric_extras(ix, policy, rules)
+pub fn assemble(root: str, policy: doclint.config.CompiledPolicy, s: doclint.workspace.Selection, ix: doclint.workspace.PathIndex, mut docs: doclint.workspace.LoadedDocs, rules: Vec<ActiveRule>, diff_base: Option<str>) -> Vec<Item> needs { doclint.workspace.Sources, doclint.workspace.Paths, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { doclint.workspace.WorkspaceError } {
+    let sources: Vec<doclint.RepoPath> = []
+    for r in rules { sources.append_move(s.linking.get_cloned(policy.custom_rules[r.rule].header().id) ?? []) }
+    docs.load_extras(sources, ix, policy)?
+    let extras = docs.rubric_extras(s, ix, policy, [r.rule for r in rules])
     docs.load_extras(extras, ix, policy)?
     let hunks: std.BTreeMap<doclint.RepoPath, Vec<doclint.git.Hunk>> = std.BTreeMap.new()
     if diff_base is .Some(base) {
@@ -106,8 +142,8 @@ pub fn assemble(root: str, policy: doclint.config.CompiledPolicy, ix: doclint.wo
             if !(docs.docs[i].role is .Target) { continue }
             let doc = policy.for_doc(docs.docs[i].path)
             for r in rules {
-                let .Semantic(rule) = policy.custom_rules[r] else { continue }
-                if rule.context is .Diff && doc.custom_applies(policy, r, docs.docs[i].path) {
+                let .Semantic(rule) = policy.custom_rules[r.rule] else { continue }
+                if rule.context is .Diff && doc.custom_applies(policy, r.rule, docs.docs[i].path) {
                     changed.push(docs.docs[i].path.clone())
                     break
                 }
@@ -121,11 +157,11 @@ pub fn assemble(root: str, policy: doclint.config.CompiledPolicy, ix: doclint.wo
     }
     let items: Vec<Item> = []
     for r in rules {
-        let .Semantic(rule) = policy.custom_rules[r] else { continue }
+        let .Semantic(rule) = policy.custom_rules[r.rule] else { continue }
         let mode = rule.context.mode()
         if rule.context is .SharedEntityPair { entity_field } {
             let members: Vec<(u64, Entity)> = []
-            for path in doclint.workspace.entity_members(ix, policy, r) {
+            for path in doclint.workspace.entity_members(ix, policy, r.rule) {
                 let .Some(at) = docs.find(path) else { continue }
                 let .Some(entry) = docs.docs[at].parsed.frontmatter.find(entity_field) else { continue }
                 let .Parsed { entries, .. } = docs.docs[at].parsed.frontmatter else { continue }
@@ -134,15 +170,16 @@ pub fn assemble(root: str, policy: doclint.config.CompiledPolicy, ix: doclint.wo
             items.append_move(entity_pairs(docs, r, entity_field, members))
             continue
         }
-        for i in 0..docs.docs.len() {
-            if !(docs.docs[i].role is .Target) || !policy.for_doc(docs.docs[i].path).custom_applies(policy, r, docs.docs[i].path) { continue }
+        for path in s.documents_of(policy, r.rule) {
+            // Every document selected for these same rules was loaded.
+            let i = docs.find(path) ?? continue
             match rule.context {
-                .Doc => items.push(Item { rule: r, mode, file: i, also: .None, position: .Document, subject: "document", input: .Doc { doc: i } }),
+                .Doc => items.push(Item { rule: r.rule, model: r.model.clone(), mode, file: i, also: .None, position: .Document, subject: "document", input: .Doc { doc: i } }),
                 .Diff => {
                     if hunks.get_view(docs.docs[i].path) is .Some(changes) { items.append_move(diff_items(r, i, changes)) }
                 },
                 .LinkedPair | .ClaimCitation => {
-                    let peers = doclint.workspace.semantic_peers(ix, policy, docs.docs[i], rule.context)
+                    let peers = doclint.workspace.semantic_peers(s, ix, policy, docs.docs[i], rule.context)
                     items.append_move(peer_items(docs, r, mode, i, peers))
                 },
                 .SharedEntityPair => {},
@@ -155,13 +192,13 @@ pub fn assemble(root: str, policy: doclint.config.CompiledPolicy, ix: doclint.wo
 /// Hunk coordinates describe intermediate states that can differ from the file on disk, so a
 /// hunk is reported on the document and identified by its comparison and the lines below its
 /// header.
-pub fn diff_items(rule: u64, doc: u64, hunks: Vec<doclint.git.Hunk>) -> Vec<Item> {
+pub fn diff_items(active: ActiveRule, doc: u64, hunks: Vec<doclint.git.Hunk>) -> Vec<Item> {
     let items: Vec<Item> = []
     for h in hunks {
         let comparison = h.comparison.name()
         let body = match doclint.text.split_once(h.patch, "\n") { .Some(parts) => parts.1.to_owned(), .None => "" }
         items.push(Item {
-            rule, mode: .Diff, file: doc, also: .None, position: .Document, subject: digest([comparison.clone(), body]),
+            rule: active.rule, model: active.model.clone(), mode: .Diff, file: doc, also: .None, position: .Document, subject: digest([comparison.clone(), body]),
             input: .Diff { doc, comparison, patch: h.patch.clone() },
         })
     }
@@ -169,29 +206,29 @@ pub fn diff_items(rule: u64, doc: u64, hunks: Vec<doclint.git.Hunk>) -> Vec<Item
 }
 
 /// Items of a `linked_pair` or `claim_citation` rule for the document at `doc`.
-pub fn peer_items(docs: doclint.workspace.LoadedDocs, rule: u64, mode: doclint.SemanticMode, doc: u64, peers: Vec<doclint.workspace.SemanticPeer>) -> Vec<Item> {
+pub fn peer_items(docs: doclint.workspace.LoadedDocs, active: ActiveRule, mode: doclint.SemanticMode, doc: u64, peers: Vec<doclint.workspace.SemanticPeer>) -> Vec<Item> {
     let items: Vec<Item> = []
     for p in peers {
         let .Some(path) = docs.docs[doc].links[p.link].outcome.target_file() else { continue }
         // Every peer was loaded for these same rules.
         let .Some(linked) = docs.find(path) else { continue }
-        items.push(peer_item(docs.docs, rule, mode, doc, linked, p))
+        items.push(peer_item(docs.docs, active, mode, doc, linked, p))
     }
     items
 }
 
-pub fn peer_item(docs: Vec<doclint.workspace.LoadedDoc>, rule: u64, mode: doclint.SemanticMode, doc: u64, linked: u64, p: doclint.workspace.SemanticPeer) -> Item {
+pub fn peer_item(docs: Vec<doclint.workspace.LoadedDoc>, active: ActiveRule, mode: doclint.SemanticMode, doc: u64, linked: u64, p: doclint.workspace.SemanticPeer) -> Item {
     let path = docs[linked].path.as_str()
     if p.unit is .Some(u) {
         let span = docs[doc].parsed.claim_units[u].span
         let claim = doclint.text.cut(docs[doc].source, span.bytes.from, span.bytes.to)
         return Item {
-            rule, mode, file: doc, also: .None, position: span.position(), subject: digest([claim.to_owned(), path.to_owned()]),
+            rule: active.rule, model: active.model.clone(), mode, file: doc, also: .None, position: span.position(), subject: digest([claim.to_owned(), path.to_owned()]),
             input: .ClaimCitation { doc, claim: span.bytes, cited: linked },
         }
     }
     Item {
-        rule, mode, file: doc, also: .None, position: docs[doc].links[p.link].span.position(), subject: path.to_owned(),
+        rule: active.rule, model: active.model.clone(), mode, file: doc, also: .None, position: docs[doc].links[p.link].span.position(), subject: path.to_owned(),
         input: .LinkedPair { source: doc, linked },
     }
 }
@@ -216,7 +253,7 @@ pub fn Entity.of(v: doclint.markdown.FrontmatterValue) -> Option<Entity> {
 /// Items of a `shared_entity_pair` rule: every unordered pair of `members`, given in path order,
 /// with an equal value that touches a lint target. A pair is reported on its first member that
 /// is a target, with the other as the subject, and is sent in path order whichever that is.
-pub fn entity_pairs(docs: doclint.workspace.LoadedDocs, rule: u64, entity_field: str, members: Vec<(u64, Entity)>) -> Vec<Item> {
+pub fn entity_pairs(docs: doclint.workspace.LoadedDocs, active: ActiveRule, entity_field: str, members: Vec<(u64, Entity)>) -> Vec<Item> {
     let pairs: Vec<Item> = []
     for a in 0..members.len() {
         for b in a + 1..members.len() {
@@ -229,7 +266,7 @@ pub fn entity_pairs(docs: doclint.workspace.LoadedDocs, rule: u64, entity_field:
             let file = if first { left } else { right }
             let other = if first { right } else { left }
             pairs.push(Item {
-                rule, mode: .SharedEntityPair, file, position: .Document,
+                rule: active.rule, model: active.model.clone(), mode: .SharedEntityPair, file, position: .Document,
                 also: if first && second { .Some(right) } else { .None },
                 subject: docs.docs[other].path.as_str().to_owned(),
                 input: .SharedEntityPair { entity_field: entity_field.clone(), left, right },

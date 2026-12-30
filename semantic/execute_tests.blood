@@ -24,6 +24,8 @@ priv fn metered(noul: str, cost: str) -> Result<str, Failure> {
     .Ok("{\"answers\":{\"defect\":{\"type\":\"noul\",\"noul\":$noul}},\"usage\":{\"input_tokens\":10,\"output_tokens\":1$reported}}")
 }
 
+priv fn no_settings() -> doclint.config.SemanticSettings { doclint.config.SemanticSettings { enabled: false, model: .None, max_cost: .None } }
+
 /// Runs a `doc` rule over `count` documents in `root`, after scripting the catalog.
 priv fn run_docs(root: str, count: u64, model: str, cap: str, answers: Vec<Result<str, Failure>>) -> Decided needs { Transport, ScriptControl, std.sys.Fs } fails { SemanticError } {
     ScriptControl.reply(.Ok(MODELS))
@@ -32,9 +34,9 @@ priv fn run_docs(root: str, count: u64, model: str, cap: str, answers: Vec<Resul
     let items: Vec<Item> = []
     for i in 0..count {
         docs.push(doc_of("d${i + 1}.md", "Document ${i + 1}.\n"))
-        items.push(Item { rule: 0, mode: .Doc, file: i, also: .None, position: .Document, subject: "document", input: .Doc { doc: i } })
+        items.push(Item { model: ModelId.parse(model) catch { e => fail SemanticError { message: e.message() } }, ..item_on(i) })
     }
-    let setup = Setup.from_flags(model, .Some(cap.clone()), .Some("http://127.0.0.1:9"))?
+    let setup = ExecutionFlags.parse(.None, .Some(cap.clone()), .Some("http://127.0.0.1:9"))?.setup(no_settings())
     execute(root, setup, DecisionClient { credential: .Missing }, [rule_of("tone", .Doc)], docs, items)
 }
 
@@ -63,7 +65,7 @@ test "a request is reserved at the catalog worst case before it is sent" {
             assert ScriptControl.sent().len() == 1
             let .Some(stop) = run.report.stop else { assert false; return }
             assert stop.reason == .BudgetExhausted && !stop.billing_uncertain
-            assert stop.detail == "the next request may cost up to 0.0031 USD, but 0.003099999999 USD of `--max-cost 0.003099999999` is left; raise `--max-cost` to finish"
+            assert stop.detail == "the next request may cost up to 0.0031 USD, but 0.003099999999 USD of `--max-cost 0.003099999999` is left; raise `--max-cost`, or `max_cost` in `[settings.semantic]`, to finish"
         }
         // A reported cost above the catalog cost is what is charged, and what is left no longer
         // covers a second worst case.
@@ -170,19 +172,52 @@ test "a decision that cannot be cached is kept and ends the run without resendin
 }
 
 test "execution flags are validated without echoing them" {
-    let local = Setup.from_flags("local/paid", .Some("0.01"), .Some("http://LOCALHOST:8080/"))?
+    let local = ExecutionFlags.parse(.None, .Some("0.01"), .Some("http://LOCALHOST:8080/"))?.setup(no_settings())
     assert local.endpoint.origin == "http://localhost:8080" && local.cap == usd("0.01")
-    let plain = Setup.from_flags("local/paid", .None, .None)?
+    let plain = ExecutionFlags.parse(.None, .None, .None)?.setup(no_settings())
     assert plain.endpoint == Endpoint.openrouter() && plain.cap.is_zero()
     for cap in ["0.0000000000001", "-1", "1e30", "ten"] {
-        let refused = try Setup.from_flags("local/paid", .Some(cap.clone()), .None)
+        let refused = try ExecutionFlags.parse(.None, .Some(cap.clone()), .None)
         let .Err(e) = refused else { assert false; return }
         assert e.message == "invalid `--max-cost`: write a non-negative decimal USD amount with at most 12 fractional digits, such as `0.01`"
     }
     for origin in ["https://decisions.example.com", "https://user:SECRETSENTINEL@localhost"] {
-        let refused = try Setup.from_flags("local/paid", .None, .Some(origin.clone()))
+        let refused = try ExecutionFlags.parse(.None, .None, .Some(origin.clone()))
         let .Err(e) = refused else { assert false; return }
         assert e.message.starts_with("invalid `--endpoint`: ") && !e.message.contains("SECRETSENTINEL") && !e.message.contains("example.com")
+    }
+}
+
+test "a flag overrides the rule, and the rule the settings" {
+    let settings = doclint.config.SemanticSettings { enabled: true, model: .Some(model_of("set/model")), max_cost: .Some(usd("0.5")) }
+    let made = rule_of("tone", .Doc)
+    let .Semantic(rule) = made else { assert false; return }
+    let plain = ExecutionFlags.parse(.None, .None, .None)?
+    let flagged = ExecutionFlags.parse(.Some("flag/model"), .Some("0"), .None)?
+    assert plain.setup(settings).cap == usd("0.5") && flagged.setup(settings).cap.is_zero()
+    assert plain.model_for("--semantic", rule, settings)?.as_str() == "set/model"
+    rule.model = .Some(model_of("rule/model"))
+    assert plain.model_for("--semantic", rule, settings)?.as_str() == "rule/model"
+    assert flagged.model_for("--semantic", rule, settings)?.as_str() == "flag/model"
+    rule.model = .None
+    assert (try plain.model_for("lint-rubric", rule, no_settings())).err() == .Some(SemanticError {
+        message: "`lint-rubric` needs `--model ID`, or a `model` in `[settings.semantic]` or in the rule `tone`; `doclint models` lists the decision models",
+    })
+}
+
+test "each model has its own price, and the catalog is read once" {
+    provide { std.sys.Host, Transport.Scripted } {
+        let dir = std.r#test.TempDir.with_prefix("budget-models")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        ScriptControl.reply(.Ok(MODELS))
+        for answer in [metered("0.9", ""), metered("0.1", ""), metered("0.1", "")] { ScriptControl.reply(answer) }
+        let docs: Vec<doclint.workspace.LoadedDoc> = [doc_of("d$i.md", "Document $i.\n") for i in 0..3]
+        let items: Vec<Item> = [item_on(0), Item { model: model_of("local/free"), ..item_on(1) }, item_on(2)]
+        let setup = Setup { endpoint: endpoint_of("http://127.0.0.1:9"), cap: usd("0.01") }
+        let run = execute(dir.path(), setup, DecisionClient { credential: .Missing }, [rule_of("tone", .Doc)], docs, items)
+        assert run.report.is_complete() && run.report.cost.settled == usd("0.000224")
+        let sent = ScriptControl.sent()
+        assert sent.len() == 4 && sent[2].body.contains("local/free") && sent[3].body.contains("local/paid")
     }
 }
 

@@ -10,13 +10,19 @@ priv fn lint_texts(config: str, files: Vec<(str, str)>, ignored: Vec<str>) -> Ve
 }
 
 priv fn check_texts(config: str, files: Vec<(str, str)>, ignored: Vec<str>) -> Checked needs { std.tasks.Tasks } fails { RulesError } {
+    check_since(config, files, ignored, .None)?
+}
+
+/// As `check_texts`, with what the documents of `base` held before the change.
+priv fn check_since(config: str, files: Vec<(str, str)>, ignored: Vec<str>, base: Option<Vec<doclint.workspace.BaseText>>) -> Checked needs { std.tasks.Tasks } fails { RulesError } {
     let policy = doclint.config.compile(config, ".") catch { e => fail .Config(e) }
     let names: Vec<str> = [f.0.clone() for f in files]
     let selection = doclint.workspace.Selection.from_inventory(policy, at_paths(names), [], .None, .NotRequested, [])
+    for dir in doclint.workspace.directories_of(at_paths(names)).to_vec_cloned() { names.push("${dir.as_str()}/") }
     provide {
         doclint.workspace.Sources.Listed(files.clone()), doclint.workspace.Paths.Listed(move names), doclint.git.Ignores.Listed(ignored.clone())
     } {
-        let Linted { checked, .. } = lint(policy, mut selection)?
+        let Linted { checked, .. } = lint(policy, mut selection, base)?
         checked
     }
 }
@@ -135,4 +141,27 @@ test "a skipped term matches in any case, final sigma included" {
     let p = doclint.config.compile("[[rules.vocabulary]]\nid = 'v'\nskip = ['ΟΔΟΣ']\nterms = [{ prefer = 'ΟΔΟΣ', avoid = ['way'] }]\n", ".")?
     let .Vocabulary(rule) = p.custom_rules[0] else { assert false; return }
     assert is_skipped(rule, "ΟΔΟΣ") && is_skipped(rule, "οδος") && !is_skipped(rule, "way")
+}
+
+test "exempted references are counted when the rule would report them" {
+    provide { std.tasks.PoolTasks } {
+        let rule = "[[rules.path_refs]]\nid = 'paths'\ncheck_dirs = true\ndoc_relative = true\nfenced_flags = ['bash']\n"
+        let cases: Vec<(str, u64)> = [
+            ("`s/gone0.sh`", 1), ("`s/gone.sh:12` and `s/gone.sh`", 2), ("`s/real.sh/`", 1), ("`../../out/x.sh`", 1),
+            ("```bash\nrun s/a.sh --in=s/b.sh @s/c.sh\n```", 3),
+            // What the rule would not report either.
+            ("`s/real.sh` `s/`", 0), ("`s/out/x.sh`", 0), ("`origin/main`", 0), ("[`s/gone.sh`](../s/gone.sh)", 0),
+        ]
+        for (text, count) in cases {
+            let files: Vec<(str, str)> = [("docs/a.md", "$text\n"), ("s/real.sh", "")]
+            let hidden = check_texts("${rule}ignore_paths = ['**']\n", files, ["s/out/x.sh"])?
+            assert hidden.exempted_paths == count
+            // The same rule without the exemption reports exactly these.
+            let bare = check_texts(rule, files, ["s/out/x.sh"])?
+            assert bare.exempted_paths == 0 && bare.findings.len() == hidden.findings.len() + count
+        }
+        // An exception that covers the finding leaves nothing to count, and stays unused itself.
+        let excused = check_texts("${rule}ignore_paths = ['**']\n", [("a.md", "<!-- doclint-disable-next-line paths -- moved -->\n`s/gone.sh`\n")], [])?
+        assert excused.exempted_paths == 0 && excused.findings.len() == 1
+    }
 }

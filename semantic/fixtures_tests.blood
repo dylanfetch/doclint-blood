@@ -41,7 +41,7 @@ priv fn doc_of(path: str, source: str) -> doclint.workspace.LoadedDoc {
         path: path_of(path), source: source.clone(), links: [], exceptions: [],
         parsed: doclint.markdown.ParsedDoc {
             line_index: doclint.markdown.LineIndex { starts: [0] }, frontmatter: .Absent,
-            body: doclint.text.range(0, source.len()), headings: [], anchors: [], raw_html: [], tables: [], links: [],
+            body: doclint.text.range(0, source.len()), headings: [], anchors: [], raw_html: [], tables: [], block_edges: [], links: [],
             link_destinations: [], wikilinks: [], block_ids: [], code_blocks: [], inline_code: [], claim_units: [],
         },
     }
@@ -51,8 +51,16 @@ priv fn rule_of(id: str, context: doclint.config.SemanticContext) -> doclint.con
     .Semantic(doclint.config.SemanticRule {
         header: doclint.config.RuleHeader { id: id.clone(), severity: .Warning, description: .None, message: .None, remedy: .None },
         docs: doclint.config.DocMatcher { files: .None, exclude: doclint.config.GlobList.empty() },
-        when_true: "DEFECT", when_false: "CLEAN", context: context.clone(),
+        model: .None, when_true: "DEFECT", when_false: "CLEAN", context: context.clone(),
     })
+}
+
+/// Rule 0 with a priced model.
+priv fn active_rule() -> ActiveRule { ActiveRule { rule: 0, model: model_of("local/paid") } }
+
+/// What a `doc` rule asks about the document at `file`.
+priv fn item_on(file: u64) -> Item {
+    Item { rule: 0, model: model_of("local/paid"), mode: .Doc, file, also: .None, position: .Document, subject: "document", input: .Doc { doc: file } }
 }
 
 priv fn usd(text: str) -> Picodollars { Picodollars.parse(text) ?? Picodollars.of(std.u64.MAX) }

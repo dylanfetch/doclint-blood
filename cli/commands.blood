@@ -72,7 +72,7 @@ pub struct CheckArgs {
     pub config: ConfigFlag,
     @cli.Command(default: "text", help: "Output format")
     pub format: Format,
-    @cli.Command(value_name: "REV", help: "Lint only files changed since the merge base with this revision. A registry rule also checks an unchanged index when a file or directory it must list changed")
+    @cli.Command(value_name: "REV", help: "Lint only files changed since the merge base with this revision. A registry rule also checks an unchanged index when a file or directory it must list changed, and a `linked_pair` or `claim_citation` rule an unchanged file that links to a changed one")
     pub diff_base: Option<str>,
     @cli.Command(long: "file", value_name: "PATH", help: "Lint only this file, relative to ROOT; repeatable")
     pub files: Vec<str>,
@@ -80,18 +80,16 @@ pub struct CheckArgs {
     pub summary: bool,
     @cli.Command(help: "Exit 1 instead of 2 when warnings are the only findings")
     pub deny_warnings: bool,
-    @cli.Command(value_name: "PATH", conflicts: "write_baseline", help: "Hide the findings this baseline file accepts, instead of the `[settings] baseline`")
-    pub baseline: Option<std.path.OsPath>,
-    @cli.Command(value_name: "PATH", help: "Record every current finding in this baseline file and exit 0")
-    pub write_baseline: Option<std.path.OsPath>,
-    @cli.Command(conflicts: "summary deny_warnings baseline write_baseline", help: "Print the files that would be linted, without parsing them. An index that only a registry rule checks is not one of them; `--explain` shows it")
+    @cli.Command(conflicts: "summary deny_warnings", help: "Print the files that would be linted, without parsing them. An unchanged file that `--diff-base` adds for a single rule is not one of them; `--explain` shows it")
     pub list_files: bool,
-    @cli.Command(conflicts: "summary deny_warnings baseline write_baseline", help: "Describe the selected files, their kinds, and what every rule runs on")
+    @cli.Command(conflicts: "summary deny_warnings", help: "Describe the selected files, their kinds, and what every rule runs on")
     pub explain: bool,
-    @cli.Command(conflicts: "summary deny_warnings baseline write_baseline list_files explain", help: "List the config entries that have no effect on this tree instead of its findings; exits 2 when there are any")
+    @cli.Command(conflicts: "summary deny_warnings list_files explain", help: "List the config entries that have no effect on this tree instead of its findings; exits 2 when there are any")
     pub unused_config: bool,
-    @cli.Command(help: "Also run the `[[rules.semantic]]` rules with a decision model; needs `--model`")
+    @cli.Command(help: "Also run the `[[rules.semantic]]` rules with a decision model")
     pub semantic: bool,
+    @cli.Command(conflicts: "semantic model max_cost endpoint", help: "Do not run the `[[rules.semantic]]` rules, even when the config enables them")
+    pub no_semantic: bool,
     pub execution: ExecutionArgs,
 }
 
@@ -99,9 +97,9 @@ pub struct CheckArgs {
 /// value, which for an endpoint may hold credentials, is never echoed by the parser.
 @derive(cli.Command)
 pub struct ExecutionArgs {
-    @cli.Command(value_name: "ID", help: "Decision model ID, as listed by `doclint models`")
+    @cli.Command(value_name: "ID", help: "Decision model ID, as listed by `doclint models`; overrides the config")
     pub model: Option<str>,
-    @cli.Command(value_name: "USD", help: "Hard spending cap of this run in USD [default: 0, which only free models and cache replays fit]")
+    @cli.Command(value_name: "USD", help: "Hard spending cap of this run in USD; overrides the config [default: 0, which only free models and cache replays fit]")
     pub max_cost: Option<str>,
     @cli.Command(value_name: "ORIGIN", help: "Loopback decision server to use instead of OpenRouter, such as `http://127.0.0.1:8080`")
     pub endpoint: Option<str>,
@@ -140,6 +138,19 @@ pub fn parse_words(words: Vec<std.bytes.Bytes>) -> Command fails { cli.Usage } {
     cli.parse_versioned_bytes<Command>("doclint", "doclint ${doclint.VERSION}", given.view_of())?
 }
 
+/// Whether the raw words ask for JSON, which must be known even when they do not parse: the last
+/// `--format` before a `--` decides.
+pub fn json_requested(words: Vec<std.bytes.Bytes>) -> bool {
+    let json = false
+    for i in 0..words.len() {
+        let text = words[i].to_str() ?? continue
+        if text == "--" { break }
+        if text == "--format" { json = i + 1 < words.len() && (words[i + 1].to_str() ?? "") == "json" }
+        else if doclint.text.strip_prefix(text, "--format=") is .Some(value) { json = value == "json" }
+    }
+    json
+}
+
 priv fn read(line: str) -> Result<Command, cli.Usage> {
     let words: Vec<std.bytes.Bytes> = [word(w) for w in line.split(" ")]
     try parse_words(words)
@@ -152,7 +163,17 @@ test "the command line reads into typed commands" {
     assert section == .Some("rules.pattern") && format == .Text
     // What a reader asked for goes to standard output, a refused line does not.
     for line in ["help check", "check --help", "--version"] { assert read(line) is .Err(u) && u.code == 0 }
-    for line in ["frob", "check --summary --explain", "check --baseline a --write-baseline b", "check --unused-config --explain", "schema x --all", "check --format xml", "lint-rubric"] {
+    for line in ["frob", "check --summary --explain", "check --no-semantic --semantic", "check --no-semantic --max-cost 1", "check --baseline a", "check --unused-config --explain", "schema x --all", "check --format xml", "lint-rubric"] {
         assert read(line) is .Err(u) && u.code != 0
+    }
+}
+
+test "the last format before a separator decides how a failure is printed" {
+    for (line, expected) in [
+        ("check --format json", true), ("check --format=json", true), ("check --format json --format text", false),
+        ("check --format text --format=json --frob", true), ("check -- --format json", false), ("check --format", false), ("check", false),
+    ] {
+        let words: Vec<std.bytes.Bytes> = [word(w) for w in line.split(" ")]
+        assert json_requested(words) == expected
     }
 }

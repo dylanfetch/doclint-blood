@@ -35,7 +35,7 @@ priv struct Walk {
 priv fn walk_body(source: str, move index: LineIndex, body: doclint.text.Range, options: Options) -> ParsedDoc {
     let w = Walk {
         doc: ParsedDoc {
-            line_index: move index, frontmatter: .Absent, body, headings: [], anchors: [], raw_html: [], tables: [],
+            line_index: move index, frontmatter: .Absent, body, headings: [], anchors: [], raw_html: [], tables: [], block_edges: [],
             links: [], link_destinations: [], wikilinks: [], block_ids: [], code_blocks: [], inline_code: [], claim_units: [],
         },
         slugger: Slugger { dialect: options.dialect, duplicates: options.duplicates, issued: Map.new() },
@@ -51,6 +51,8 @@ priv fn walk_body(source: str, move index: LineIndex, body: doclint.text.Range, 
         walk_events(mut w, source, text, exposed)
     }
     w.doc.claim_units = finish_claims(mut w.claims, source, w.doc.line_index)
+    w.doc.block_edges.sort()
+    w.doc.block_edges.dedup()
     w.doc.link_destinations.sort_by { a, b => a.from.cmp(b.from) }
     move w.doc
 }
@@ -71,6 +73,10 @@ priv fn walk_events(mut w: Walk, source: str, input: str, exposed: ExposedBody) 
         if !closes_link && links > 0 {
             if w.open_links[links - 1] is .Some(end) { if r.to > end { w.open_links[links - 1] = .Some(r.to) } }
         }
+        if is_block(e.kind) {
+            w.doc.block_edges.push(r.from)
+            w.doc.block_edges.push(r.to)
+        }
         match e.kind {
             .Start(tag) => start_tag(mut w, source, parsed, tag, r),
             .End(tag) => end_tag(mut w, source, tag, r),
@@ -88,6 +94,15 @@ priv fn walk_events(mut w: Walk, source: str, input: str, exposed: ExposedBody) 
         let r = document_range(exposed, span, w.doc.body.from)
         let definition: view str = text_at(source, r)
         if doclint.text.find(definition, "]:") is .Some(close) { add_destination(mut w, definition, close + 2, r.from) }
+    }
+}
+
+/// `true` for an event whose range is a whole block.
+priv fn is_block(kind: doclint.cmark.EventKind) -> bool {
+    match kind {
+        .Rule => true,
+        .Start(tag) => !(tag is .Emphasis | .Strong | .Strikethrough | .Link(_) | .Image(_)),
+        _ => false,
     }
 }
 

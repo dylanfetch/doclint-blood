@@ -1,30 +1,47 @@
-/// Hard `--max-cost` cap (`src/semantic/budget.rs`): the worst-case price of a request is
+/// Hard spending cap (`--max-cost`, `src/semantic/budget.rs`): the worst-case price of a request is
 /// reserved before it is dispatched and settled against what the answer metered.
 ///
 /// Nothing is estimated from text length. A request is priced from the catalog alone: the whole
 /// context window for input and again for output, plus the request fee.
 namespace doclint.semantic
 
-/// Validated execution settings of one Tier 3 run.
-pub struct Setup { pub endpoint: Endpoint, pub model: ModelId, pub cap: Picodollars }
+/// What a spending cap must look like, in the errors of `--max-cost` and of the config.
+pub const MAX_COST_FORMAT: str = "a non-negative decimal USD amount with at most 12 fractional digits, such as `0.01`"
 
-/// Validates the flags without any I/O. The cap defaults to zero, so paid work needs an explicit
-/// allowance, and an endpoint override must be a loopback origin. No message carries a rejected
-/// value, which may hold credentials.
-pub fn Setup.from_flags(model: str, max_cost: Option<str>, endpoint: Option<str>) -> Setup fails { SemanticError } {
-    let target = Endpoint.openrouter()
+/// Parsed `--model`, `--max-cost`, and `--endpoint`; `None` for a flag that was not given.
+pub struct ExecutionFlags { endpoint: Option<Endpoint>, model: Option<ModelId>, cap: Option<Picodollars> }
+
+/// Validated execution settings that every item of one Tier 3 run shares.
+pub struct Setup { pub endpoint: Endpoint, pub cap: Picodollars }
+
+/// Validates the flags without any I/O; an endpoint must be a loopback origin. No message carries a
+/// rejected value, which may hold credentials.
+pub fn ExecutionFlags.parse(model: Option<str>, max_cost: Option<str>, endpoint: Option<str>) -> ExecutionFlags fails { SemanticError } {
+    let out = ExecutionFlags { endpoint: .None, model: .None, cap: .None }
     if endpoint is .Some(origin) {
-        target = Endpoint.parse_loopback(origin) catch { e => { fail SemanticError { message: "invalid `--endpoint`: ${e.message()}" } } }
+        out.endpoint = .Some(Endpoint.parse_loopback(origin) catch { e => { fail SemanticError { message: "invalid `--endpoint`: ${e.message()}" } } })
     }
-    let id = ModelId.parse(model) catch { e => { fail SemanticError { message: "invalid `--model`: ${e.message()}" } } }
-    let cap = Picodollars.zero()
+    if model is .Some(id) {
+        out.model = .Some(ModelId.parse(id) catch { e => { fail SemanticError { message: "invalid `--model`: ${e.message()}" } } })
+    }
     if max_cost is .Some(amount) {
-        let .Some(limit) = Picodollars.parse_exact(amount) else {
-            fail SemanticError { message: "invalid `--max-cost`: write a non-negative decimal USD amount with at most 12 fractional digits, such as `0.01`" }
-        }
-        cap = limit
+        out.cap = Picodollars.parse_exact(amount)
+        if out.cap.is_none() { fail SemanticError { message: "invalid `--max-cost`: write $MAX_COST_FORMAT" } }
     }
-    Setup { endpoint: target, model: id, cap }
+    out
+}
+
+/// Endpoint and cap of a run: the flags, then `settings`. Without either, the cap is zero, so paid
+/// work needs an explicit allowance, and the endpoint is OpenRouter, which only a flag can change.
+pub fn ExecutionFlags.setup(f: ExecutionFlags, settings: doclint.config.SemanticSettings) -> Setup {
+    Setup { endpoint: f.endpoint.clone() ?? Endpoint.openrouter(), cap: f.cap ?? settings.max_cost ?? Picodollars.zero() }
+}
+
+/// Model that judges the items of `rule`: `--model`, then the rule's own, then the one in `settings`.
+/// Without any, the usage error names `needed_by`.
+pub fn ExecutionFlags.model_for(f: ExecutionFlags, needed_by: str, rule: doclint.config.SemanticRule, settings: doclint.config.SemanticSettings) -> ModelId fails { SemanticError } {
+    for choice in [f.model.clone(), rule.model.clone(), settings.model.clone()] { if choice is .Some(model) { return model.clone() } }
+    fail SemanticError { message: "`$needed_by` needs `--model ID`, or a `model` in `[settings.semantic]` or in the rule `${rule.header.id}`; `doclint models` lists the decision models" }
 }
 
 /// Catalog facts that bound one request. `window` is `None` only for a model without per-token
@@ -34,9 +51,8 @@ priv struct Price { rates: Rates, window: Option<u64>, reserve: Picodollars }
 priv fn unpriced(e: QuoteError) -> Stop { Stop.precondition("decision request not sent: ${e.message()}") }
 
 /// Bounds a request from the catalog entry, or says why no bound exists.
-priv fn price_of(setup: Setup) -> Price needs { Transport } fails { Stop } {
-    let catalog = read_catalog(setup.endpoint) catch { e => { fail e.stop() } }
-    let at = catalog.find(setup.model) catch { e => { fail unpriced(e) } }
+priv fn price_in(catalog: Catalog, model: ModelId) -> Price fails { Stop } {
+    let at = catalog.find(model) catch { e => { fail unpriced(e) } }
     let window = catalog.models[at].context_length
     let rates = match catalog.models[at].pricing {
         .Quotable(r) => r,
@@ -63,9 +79,22 @@ priv fn charge_of(p: Price, usage: Usage) -> Option<(Picodollars, Picodollars)> 
 
 /// Remaining budget and accounting of one sequential run. The catalog is read once, on the first
 /// cache miss, after the credential check: a run answered from the cache needs neither.
-pub struct Budget { priv price: Option<Price>, priv remaining: Picodollars, pub accounting: Accounting }
+pub struct Budget { priv catalog: Option<Catalog>, priv prices: Map<str, Price>, priv remaining: Picodollars, pub accounting: Accounting }
 
-pub fn Budget.new(cap: Picodollars) -> Budget { Budget { price: .None, remaining: cap, accounting: Accounting.new(cap) } }
+pub fn Budget.new(cap: Picodollars) -> Budget { Budget { catalog: .None, prices: Map.new(), remaining: cap, accounting: Accounting.new(cap) } }
+
+/// Price of `model`, from the catalog this run reads at the first request, whatever models it uses.
+priv fn Budget.price_of(mut b: Budget, model: ModelId, setup: Setup, client: DecisionClient) -> Price needs { Transport } fails { Stop } {
+    if b.prices.lookup(model.as_str()) is .Some(known) { return known }
+    if b.catalog.is_none() {
+        client.preflight(setup.endpoint) catch { e => { fail e.stop() } }
+        b.catalog = .Some(read_catalog(setup.endpoint) catch { e => { fail e.stop() } })
+    }
+    let .Some(catalog) = b.catalog else { fail Stop.precondition("decision request not sent") }
+    let price = price_in(catalog, model)?
+    b.prices.insert(model.as_str().to_owned(), price.clone())
+    price
+}
 
 /// Every sum here is bounded by the cap or by a reservation, so it fits.
 priv fn sum(a: Picodollars, b: Picodollars) -> Picodollars { a.plus(b) ?? Picodollars { raw: uint.U128.MAX } }
@@ -74,13 +103,9 @@ priv fn sum(a: Picodollars, b: Picodollars) -> Picodollars { a.plus(b) ?? Picodo
 /// reservation exceeds the remaining budget is never sent. A failure after dispatch keeps its
 /// reservation, because the provider may have billed it.
 pub fn Budget.decide(mut b: Budget, setup: Setup, client: DecisionClient, request: DecisionRequest) -> Decision needs { Transport } fails { Stop } {
-    if b.price.is_none() {
-        client.preflight(setup.endpoint) catch { e => { fail e.stop() } }
-        b.price = .Some(price_of(setup)?)
-    }
-    let .Some(price) = b.price else { fail Stop.precondition("decision request not sent") }
+    let price = b.price_of(request.model, setup, client)?
     let .Some(left) = b.remaining.minus(price.reserve) else {
-        let stop = Stop.precondition("the next request may cost up to ${price.reserve.text()} USD, but ${b.remaining.text()} USD of `--max-cost ${b.accounting.max_cost.text()}` is left; raise `--max-cost` to finish")
+        let stop = Stop.precondition("the next request may cost up to ${price.reserve.text()} USD, but ${b.remaining.text()} USD of `--max-cost ${b.accounting.max_cost.text()}` is left; raise `--max-cost`, or `max_cost` in `[settings.semantic]`, to finish")
         stop.reason = .BudgetExhausted
         fail stop
     }

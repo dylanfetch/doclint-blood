@@ -30,7 +30,7 @@ priv fn bare_settings() -> doclint.config.Settings {
         jsx_component_files: doclint.config.GlobList.empty(), external_schemes: std.BTreeSet.new(), reserved_heading_ids: std.BTreeSet.new(),
         root_link_base: .None, generated_targets: doclint.config.GlobList.empty(),
         link_fallbacks: doclint.config.LinkFallbacks { extensions: [], index_files: [], aliases: std.BTreeMap.new() },
-        file_url_roots: [], ignore_unmounted_file_urls: [], baseline: .None,
+        file_url_roots: [], ignore_unmounted_file_urls: [],
     }
 }
 
@@ -42,7 +42,8 @@ priv fn test_names(stretches: [(u64, u64)], files: Vec<doclint.RepoPath>) -> Nam
 
 priv fn judged(doc: doclint.workspace.LoadedDoc, files: Vec<str>, rules: Vec<doclint.BuiltinRule>, judge: (Visit, mut Vec<doclint.Finding>) -> ()) -> Vec<str> {
     let policy = doclint.config.CompiledPolicy {
-        settings: bare_settings(), selection: doclint.config.RuleSelection { select: .None, ignore: [] }, kinds: [], custom_rules: [],
+        settings: bare_settings(), semantic: doclint.config.SemanticSettings { enabled: false, model: .None, max_cost: .None },
+        selection: doclint.config.RuleSelection { select: .None, ignore: [] }, kinds: [], custom_rules: [],
     }
     let ix = doclint.workspace.PathIndex.new(at_paths(files), [])
     let docs = doclint.workspace.LoadedDocs { docs: [doc.clone()] }
@@ -81,7 +82,7 @@ priv fn plain_doc(file: str, source: str) -> doclint.workspace.LoadedDoc {
         role: .Target, path: at_path(file), source: source.clone(), links: [], exceptions: [],
         parsed: doclint.markdown.ParsedDoc {
             line_index: doclint.markdown.LineIndex { starts: [0] }, frontmatter: .Absent,
-            body: doclint.text.range(0, source.len()), headings: [], anchors: [], raw_html: [], tables: [], links: [],
+            body: doclint.text.range(0, source.len()), headings: [], anchors: [], raw_html: [], tables: [], block_edges: [], links: [],
             link_destinations: [], wikilinks: [], block_ids: [], code_blocks: [], inline_code: [], claim_units: [],
         },
     }

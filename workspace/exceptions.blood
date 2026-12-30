@@ -19,7 +19,8 @@ pub fn ExceptionDefect.message(d: ExceptionDefect) -> str {
         .MissingRule => "it names no rule ID",
         .MissingReason => "` -- ` and a reason must follow its one rule ID",
         .UnknownRule(id) => "no rule has the ID `$id`",
-        .SemanticRule(id) => "`$id` is a semantic rule, which only a baseline can accept",
+        .SemanticRule(id) => "`$id` is a semantic rule, which no comment can excuse; change the text or the rule",
+        .NewTextRule(id) => "`$id` checks only new text, so the comment would be left over after the merge",
         .OwnRule => "`EXC001` cannot be excused",
         .SeveralLines => "the comment must end on the line it starts on",
         .Unclosed => "no `-->` closes the comment, so it hides the text after it",
@@ -171,7 +172,7 @@ priv fn line_break(s: str, from: u64) -> Option<u64> {
 
 priv fn rest_of_line(source: str, from: u64) -> str { doclint.text.cut(source, from, line_break(source, from) ?? source.len()) }
 
-/// The rule a `comment` excuses: known, deterministic, and not `EXC001`.
+/// The rule a `comment` excuses: known, deterministic, not limited to new text, and not `EXC001`.
 priv fn parse_exception(comment: str, place: CommentPlace, policy: doclint.config.CompiledPolicy) -> doclint.RuleId fails { ExceptionDefect } {
     if !comment.ends_with(CLOSE) { fail .Unclosed }
     if line_break(comment, 0).is_some() { fail .SeveralLines }
@@ -192,6 +193,7 @@ priv fn parse_exception(comment: str, place: CommentPlace, policy: doclint.confi
     for custom in policy.custom_rules {
         if rule_id(custom) != id { continue }
         if custom is .Semantic(_) { fail .SemanticRule(id.to_owned()) }
+        if custom.checks_only_new_text() { fail .NewTextRule(id.to_owned()) }
         return .Custom(id.to_owned())
     }
     fail .UnknownRule(id.to_owned())

@@ -42,10 +42,38 @@ test "only literal paths from the lint root are references" {
 test "ignored references are matched as written" {
     let rule = refs_rule(true, ["tools/list", "src/", "ops/**", "@app/gen/**", "../up/**"], [("@app", "packages/app")])
     for c in [
-        ("tools/list", "-"), ("tools/lists", "unanchored tools/lists"), ("src/", "-"), ("./src/", "-"), ("src/gone.rs", "file src/gone.rs"),
-        ("ops/a/run.json", "-"), ("@app/gen/x.rs", "-"), ("packages/app/gen/x.rs", "file packages/app/gen/x.rs"), ("../up/x.md", "-"),
+        ("tools/list", "-"), ("tools/lists", "tools/lists"), ("src/", "-"), ("./src/", "-"), ("src/gone.rs", "src/gone.rs"),
+        ("ops/a/run.json", "-"), ("@app/gen/x.rs", "-"), ("packages/app/gen/x.rs", "packages/app/gen/x.rs"), ("../up/x.md", "-"),
         ("../other/x.md", "escapes"),
-    ] { assert spelled_ref(c.0, rule) == c.1 }
+    ] {
+        let found = written_refs(rule, span_doc("a.md", c.0), true)
+        assert found.len() == 1
+        assert c.1 == match found[0] { .Place(r) => path_text(r.target), .Outside(_) => "escapes", .Exempted(_) | .ExemptedOutside => "-" }
+    }
+}
+
+test "a flag gives its value and a file argument its path" {
+    let rule = refs_rule(true, [], [("@app", "packages/app")])
+    let cases: Vec<(str, u64, str, bool)> = [
+        ("src/a.rs", 0, "src/a.rs", false), ("--config=src/a.yaml", 9, "src/a.yaml", false), ("--set=key=src/a.yaml", 6, "key=src/a.yaml", false),
+        ("--config", 0, "--config", false), ("KEY=src/a.yaml", 0, "KEY=src/a.yaml", false), ("@src/run.sh", 1, "src/run.sh", true),
+        ("@src/run.sh:12", 1, "src/run.sh:12", true), ("--data=@src/a.json", 8, "src/a.json", true), ("@org/socket.io", 1, "org/socket.io", true),
+        ("@./bin/tool", 1, "./bin/tool", false), ("@../src/a.json", 1, "../src/a.json", false), ("@app/main.rs", 0, "@app/main.rs", false),
+        ("--entry=@app/main.rs", 8, "@app/main.rs", false), ("@scope/name", 0, "@scope/name", false), ("@scope/name/sub", 0, "@scope/name/sub", false),
+        ("@scope/name@1.2.3", 0, "@scope/name@1.2.3", false), ("@src/bin/tool", 0, "@src/bin/tool", false),
+    ]
+    for c in cases {
+        let word = command_word(Word { at: 0, shown: c.0.clone() }, rule)
+        assert word.at == c.1 && word.shown == c.2 && word.maybe_package == c.3
+    }
+}
+
+/// A document that is one code span.
+priv fn span_doc(file: str, written: str) -> doclint.workspace.LoadedDoc {
+    let source = "`$written`"
+    let doc = plain_doc(file, source)
+    doc.parsed.inline_code = [span_of(source, source, 1)]
+    doc
 }
 
 test "prefix roots pick the longest prefix at a path boundary" {
@@ -110,14 +138,17 @@ test "a label naming its own link target is left to the link rule" {
     assert !label_owns(doc, true, 12, "docs/b.md", named, rule) && label_owns(doc, true, 12, "b.md", .Nothing, rule)
 }
 
+priv fn report_doc(v: Visit, rule: doclint.config.PathRefsRule, mut out: Vec<doclint.Finding>) needs { doclint.workspace.Paths, doclint.git.Ignores } fails { doclint.workspace.WorkspaceError } {
+    let mappings = new_mappings(v.run)
+    let refs = DocRefs { doc: 0, rule: 0, refs: written_refs(rule, v.doc, true) }
+    for defect in settle_all(v.run, refs)? { out.push(custom(rule.header, v.doc.path, complete_report(mut mappings, rule, defect))) }
+}
+
 /// What `written` is reported as in `docs/a.md`, `ok` when it holds, among the indexed `files`.
 priv fn settled(written: str, rule: doclint.config.PathRefsRule, files: Vec<str>) -> str needs { doclint.workspace.Paths, doclint.git.Ignores } {
-    let source = "`$written`"
-    let doc = plain_doc("docs/a.md", source)
-    doc.parsed.inline_code = [span_of(source, source, 1)]
     let failed = ""
-    let found = judged(doc, files, []) { v, out =>
-        check_path_refs(v.run, rule, v.doc, true, mut out) catch { e => { failed = "error: ${e.message()}" } }
+    let found = judged(span_doc("docs/a.md", written), files, []) { v, out =>
+        report_doc(v, rule, mut out) catch { e => { failed = "error: ${e.message()}" } }
     }
     if !failed.is_empty() { return failed }
     if found.is_empty() { return "ok" }
@@ -176,4 +207,39 @@ test "a reference may name a place beside its document" {
         assert settled("img/gone", rule, []) == "path `img/gone` does not exist => fix the reference path, or create `img/gone`"
         assert settled("text/html", rule, []) == "ok"
     }
+}
+
+/// The remedy for `written` in `docs/a.md`, on a tree that holds the indexed `files` and `dirs`.
+priv fn remedy_for(written: str, rule: doclint.config.PathRefsRule, files: Vec<str>, dirs: Vec<str>) -> str {
+    let names = files.clone()
+    for dir in dirs { names.push("$dir/") }
+    provide { doclint.workspace.Paths.Listed(names), doclint.git.Ignores.Listed([]) } {
+        (doclint.text.split_once(settled(written, rule, files), " => ") ?? ("", "")).1.to_owned()
+    }
+}
+
+test "a missing path below one other directory names the entry that resolves it" {
+    let rule = refs_rule(true, [], [])
+    let files: Vec<str> = ["data/run/clean/README.md", "data/run/clean/raw/a.csv", "legacy/src/old/x.rs", "one/twice/x.csv", "two/twice/x.csv", "web/node_modules/dep/x.csv"]
+    let dirs: Vec<str> = ["data", "data/run", "data/run/clean", "data/run/clean/raw", "legacy", "legacy/src", "legacy/src/old", "src", "one", "two"]
+    let clean = "`\"clean\" = \"data/run/clean\"`"
+    for (written, entry) in [
+        ("clean/raw/a.csv", clean.clone()), ("clean/raw/", clean), ("./clean/raw/a.csv", "`\"./clean\" = \"data/run/clean\"`"),
+        ("run/clean/raw/a.csv", "`\"run\" = \"data/run\"`"),
+        // `src/` exists at the lint root, so only what is missing below it is mapped.
+        ("src/old/x.rs", "`\"src/old\" = \"legacy/src/old\"`"),
+    ] { assert remedy_for(written, rule, files, dirs).ends_with("or map it in `prefix_roots`: $entry") }
+    // Several places, none that may be suggested, not there either, and no plain prefix.
+    for written in ["twice/x.csv", "dep/x.csv", "clean/gone.csv", "clean/raw/a.csv/", "clean/../clean/raw/a.csv"] {
+        let remedy = remedy_for(written, rule, files, dirs)
+        assert !remedy.is_empty() && !remedy.contains("prefix_roots")
+    }
+    // After a question the entry starts a sentence of its own.
+    let near: Vec<str> = ["other/trainz.h5", "data/clean/x.md"]
+    let places: Vec<str> = ["data", "data/clean", "data/clean/train.h5"]
+    assert remedy_for("clean/train.h5", rule, near, places) == "did you mean `other/trainz.h5`? Or map it in `prefix_roots`: `\"clean\" = \"data/clean\"`"
+    // A directory of that name beside a document would be taken over.
+    assert !remedy_for("src/old/x.rs", rule, ["one/src/old/x.rs", "two/README.md"], ["one/src", "one/src/old", "two/src"]).contains("prefix_roots")
+    rule.header.remedy = .Some("Ask.")
+    assert remedy_for("clean/raw/a.csv", rule, files, dirs) == "Ask."
 }

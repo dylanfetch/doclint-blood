@@ -7,6 +7,8 @@ namespace doclint.config
 pub enum ConfigError {
     Read { path: str, source: str }
     Parse { message: str }
+    /// `settings.min_version` names a later release than this one.
+    TooNew { needed: str }
     Invalid { context: str, message: str }
 }
 
@@ -14,6 +16,7 @@ pub fn ConfigError.message(e: ConfigError) -> str {
     match e {
         .Read { path, source } => "cannot read config `$path`: $source",
         .Parse { message } => "invalid config: ${std.text.trim_end(message)}",
+        .TooNew { needed } => "this config needs doclint $needed or later; this is ${doclint.VERSION}; upgrade doclint",
         .Invalid { context, message } => "invalid config at $context: $message",
     }
 }
@@ -43,6 +46,7 @@ pub struct Settings {
     /// `extend_ignore`.
     pub own_ignores: u64
     pub dir_prune_set: GlobList
+    /// Also exclude files matched by Git ignore rules inside a Git repository.
     pub respect_gitignore: bool
     pub slugger: doclint.SluggerDialect
     pub duplicate_heading_slugs: doclint.DuplicateHeadingSlugs
@@ -57,7 +61,16 @@ pub struct Settings {
     pub file_url_roots: Vec<FileUrlMount>
     /// Longest prefix first.
     pub ignore_unmounted_file_urls: Vec<str>
-    pub baseline: Option<doclint.RepoPath>
+}
+
+/// `[settings.semantic]`: how a run uses the semantic rules.
+pub struct SemanticSettings {
+    /// A plain `check` runs them.
+    pub enabled: bool
+    /// Decision model of a rule that names none.
+    pub model: Option<doclint.semantic.ModelId>
+    /// Hard spending cap of one run.
+    pub max_cost: Option<doclint.semantic.Picodollars>
 }
 
 /// Optional `files` allow-list minus `exclude`.
@@ -123,13 +136,23 @@ pub struct RuleHeader {
     pub remedy: Option<str>
 }
 
+/// What a match of a pattern rule means.
+@derive(Copy, Eq)
+pub enum PatternExpectation {
+    /// Every match is a finding.
+    Forbid
+    /// Every sentence a match touches is a finding when it was added since `--diff-base`.
+    ForbidInNewText
+    /// A document without any match is a finding.
+    Require
+}
+
 pub struct PatternRule {
     pub header: RuleHeader
     pub docs: DocMatcher
     pub source: str
     pub regex: regex.Matcher
-    /// `true` demands a match per document; `false` bans every match.
-    pub require: bool
+    pub expectation: PatternExpectation
     /// Also search the YAML text of the frontmatter, apart from the body.
     pub include_frontmatter: bool
     pub exclude_code_blocks: bool
@@ -209,6 +232,8 @@ pub enum SemanticContext {
 pub struct SemanticRule {
     pub header: RuleHeader
     pub docs: DocMatcher
+    /// Decision model of this rule; `None` leaves the choice to `[settings.semantic]`.
+    pub model: Option<doclint.semantic.ModelId>
     pub when_true: str
     pub when_false: str
     pub context: SemanticContext
@@ -227,6 +252,7 @@ pub enum CustomRule {
 /// Fully validated policy.
 pub struct CompiledPolicy {
     pub settings: Settings
+    pub semantic: SemanticSettings
     pub selection: RuleSelection
     pub kinds: Vec<Kind>
     pub custom_rules: Vec<CustomRule>

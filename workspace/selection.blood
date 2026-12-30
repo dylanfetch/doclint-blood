@@ -52,8 +52,8 @@ priv fn walk_failure(move message: str) -> WorkspaceError { .Walk { message } }
 /// Walks `root`, scoped by `files` (`--file` values) and by what changed since `diff_base`.
 ///
 /// Hidden files are kept, `.ignore` files are not read, and links to directories are not
-/// followed. Git ignore rules apply when `settings.respect_gitignore` is set inside a
-/// repository.
+/// followed. Git ignore rules apply inside a repository unless
+/// `settings.respect_gitignore` is `false`.
 pub fn Selection.select(root: str, policy: doclint.config.CompiledPolicy, files: Vec<str>, diff_base: Option<str>) -> Selection needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { WorkspaceError } {
     let diff: DiffScope = match diff_base {
         .None => .NotRequested,
@@ -91,21 +91,27 @@ priv fn in_scope(s: doclint.config.Settings, files: Option<Vec<doclint.RepoPath>
 
 /// Selection from gathered evidence; every list is sorted.
 pub fn Selection.from_inventory(policy: doclint.config.CompiledPolicy, move inventory: Vec<doclint.RepoPath>, move unresolved: Vec<doclint.RepoPath>, files: Option<Vec<doclint.RepoPath>>, move diff: DiffScope, gitignored: Vec<doclint.RepoPath>) -> Selection {
-    let s = Selection { inventory, unresolved, targets: [], diff, frozen_changed: [], registries: std.BTreeMap.new() }
+    let s = Selection {
+        inventory, unresolved, targets: [], diff, frozen_changed: [], changed_documents: [],
+        registries: std.BTreeMap.new(), linking: std.BTreeMap.new(),
+    }
     // Links nobody could examine are rare, so the merged list is only built for them.
     if s.unresolved.is_empty() {
         s.targets = lint_targets(policy, s.inventory, files, s.diff)
         s.registries = select_registries(policy, s.inventory, s.inventory, files, s.diff, gitignored)
+        s.linking = select_linking(policy, s.inventory, s.inventory, files, s.diff)
     } else {
         let all = merge_paths(s.inventory, s.unresolved)
         s.targets = lint_targets(policy, all, files, s.diff)
         s.registries = select_registries(policy, all, s.inventory, files, s.diff, gitignored)
+        s.linking = select_linking(policy, all, s.inventory, files, s.diff)
     }
     // Not intersected with the inventory, so deleted frozen files stay reportable.
     if s.diff is .Changed(c) {
         for path in c.paths {
-            if in_scope(policy.settings, files, path) && !has_path(gitignored, path)
-                && policy.for_doc(path).scope(policy) == .Frozen { s.frozen_changed.push(path.clone()) }
+            if !is_included(policy.settings, path) || has_path(gitignored, path) { continue }
+            s.changed_documents.push(path.clone())
+            if in_scope(policy.settings, files, path) && policy.for_doc(path).scope(policy) == .Frozen { s.frozen_changed.push(path.clone()) }
         }
     }
     s
@@ -153,6 +159,26 @@ priv fn select_registries(policy: doclint.config.CompiledPolicy, all: Vec<doclin
     out
 }
 
+/// See `Selection.linking`: the files each link-following rule applies to that only their change state
+/// keeps from being targets.
+priv fn select_linking(policy: doclint.config.CompiledPolicy, all: Vec<doclint.RepoPath>, inventory: Vec<doclint.RepoPath>, files: Option<Vec<doclint.RepoPath>>, diff: DiffScope) -> std.BTreeMap<str, Vec<doclint.RepoPath>> {
+    let out: std.BTreeMap<str, Vec<doclint.RepoPath>> = std.BTreeMap.new()
+    let .Changed(c) = diff else { return out }
+    for i in 0..policy.custom_rules.len() {
+        let .Semantic(rule) = policy.custom_rules[i] else { continue }
+        let may_be_linked = c.paths.any { path =>
+            has_path(inventory, path) && is_document(policy.settings, path) && rule.context.follows_links_to(path)
+        }
+        if !may_be_linked { continue }
+        let sources: Vec<doclint.RepoPath> = [
+            path.clone() for path in all
+            if in_scope(policy.settings, files, path) && !has_path(c.paths, path) && policy.for_doc(path).custom_applies(policy, i, path)
+        ]
+        if !sources.is_empty() { out.insert(rule.header.id.clone(), sources) }
+    }
+    out
+}
+
 priv fn is_triggered(rule: doclint.config.RegistryRule, index: doclint.RepoPath, diff: DiffScope, evidence: Vec<doclint.RepoPath>, touched: Vec<doclint.RepoPath>, submodules: Vec<doclint.RepoPath>) -> bool {
     match diff {
         .NotRequested => { return true }
@@ -190,17 +216,44 @@ pub fn files_without_extend_ignore(root: str, settings: doclint.config.Settings)
     merge_paths(sort_unique(move files), sort_unique(move unresolved))
 }
 
-/// Selected files custom rule number `rule` runs on: the targets it applies to, or the indexes
-/// selected for a registry rule, which under a diff base need not be targets.
+/// Selected files custom rule number `rule` runs on, in path order: the targets it applies to and the
+/// documents `Selection.linking` adds, or the indexes selected for a registry rule, which under a diff
+/// base need not be targets.
 pub fn Selection.documents_of(s: Selection, policy: doclint.config.CompiledPolicy, rule: u64) -> Vec<doclint.RepoPath> {
     if policy.custom_rules[rule] is .Registry(x) { return s.registries.get_cloned(x.header.id) ?? [] }
-    [path.clone() for path in s.targets if policy.for_doc(path).custom_applies(policy, rule, path)]
+    let targets: Vec<doclint.RepoPath> = [path.clone() for path in s.targets if policy.for_doc(path).custom_applies(policy, rule, path)]
+    match s.linking.get_view(policy.custom_rules[rule].header().id) { .Some(more) => merge_paths(targets, more), .None => targets }
+}
+
+/// `true` when a rule that follows links judges a link from `source` to `peer`: every link of a
+/// target, and of an unchanged document only one to a changed path.
+pub fn Selection.judges_link(s: Selection, source: doclint.RepoPath, peer: doclint.RepoPath) -> bool {
+    has_path(s.targets, source) || (s.diff is .Changed(c) && has_path(c.paths, peer))
 }
 
 /// Fails when no document was selected: for a run nothing narrowed, where a mistyped
 /// `settings.include` would otherwise pass without checking anything.
 pub fn Selection.require_targets(s: Selection, policy: doclint.config.CompiledPolicy) fails { WorkspaceError } {
     if s.targets.is_empty() { fail .NoTargets { include: policy.settings.include_set.patterns.clone() } }
+}
+
+/// `require_targets` for a selection walked from `root`: the error says so when Git's ignore rules are
+/// what left no document.
+pub fn Selection.require_targets_on_disk(s: Selection, root: str, policy: doclint.config.CompiledPolicy) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { WorkspaceError } {
+    s.require_targets(policy) catch { e => {
+        if git_ignores_targets(root, policy.settings) { fail .GitIgnoresTargets { include: policy.settings.include_set.patterns.clone() } }
+        fail e
+    } }
+}
+
+/// Whether a walk without Git's ignore rules finds a document, for a walk with them that found none.
+/// `false` when Git's rules played no part or the second walk fails.
+priv fn git_ignores_targets(root: str, settings: doclint.config.Settings) -> bool needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
+    let w = Walker.new(root, settings) ?? return false
+    if !w.git { return false }
+    w.git = false
+    let (files, unresolved) = w.walk(settings) ?? return false
+    files.any({ path => is_included(settings, path) }) || unresolved.any({ path => is_included(settings, path) })
 }
 
 /// Normalizes and deduplicates `--file` values; `None` when no value was given.

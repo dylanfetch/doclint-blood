@@ -11,7 +11,7 @@ priv fn loaded(docs: Vec<doclint.workspace.LoadedDoc>, targets: Vec<bool>) -> do
 priv fn finding_of(item: Item, context: doclint.config.SemanticContext, docs: Vec<doclint.workspace.LoadedDoc>) -> doclint.Finding {
     let made = rule_of("r", context)
     let .Semantic(rule) = made else { return finding_of(item, context, docs) }
-    item.finding(rule, docs)
+    item.finding(score_of(0.75), rule, docs)
 }
 
 test "a hunk is identified by its content and shown by its range" {
@@ -20,13 +20,22 @@ test "a hunk is identified by its content and shown by its range" {
         comparison: .Unstaged, old: doclint.git.LineRange { start: 13, count: 7 }, new: doclint.git.LineRange { start: 13, count: 7 },
         patch: "@@ -13,7 +13,7 @@ section @@\n-a\n+b\n",
     }
-    let items = diff_items(0, 0, [hunk])
+    let items = diff_items(active_rule(), 0, [hunk])
     assert items[0].subject == digest(["unstaged", "-a\n+b\n"])
     assert items[0].input.state(docs) == "{\"mode\":\"diff\",\"path\":\"log/a.md\",\"comparison\":\"unstaged\",\"patch\":\"@@ -13,7 +13,7 @@ section @@\\n-a\\n+b\\n\"}"
     let f = finding_of(items[0], .Diff, docs)
-    assert f.message == "semantic rule `r` judged the unstaged change `@@ -13,7 +13,7 @@` defective: DEFECT"
+    assert f.message == "semantic rule `r` judged the unstaged change `@@ -13,7 +13,7 @@` defective: DEFECT; added text: \"b\""
+    assert f.evidence == .Some(.Score(score_of(0.75))) && f.format_text().contains("\n  score: 0.75\n  remedy: ")
     assert f.remedy == "Amend the change until this holds: CLEAN"
     assert f.identity.canonical() == "semantic:diff:${items[0].subject}"
+}
+
+test "a diff finding quotes the first added lines" {
+    assert added_text("@@ -1 +1,0 @@\n-gone\n").is_empty()
+    assert added_text("@@ -1,2 +1,4 @@ +not text\n kept\n-old\n+ - One.\n+\n+Two.\n") == "; added text: \"- One.\", \"Two.\""
+    assert added_text("@@ -0,0 +1,4 @@\n+a\n+b\n+c\n+d\n") == "; added text: \"a\", \"b\", \"c\" and 1 more line"
+    let long = "x".repeat(200)
+    assert added_text("@@ -0,0 +1,5 @@\n+${long}x\n+b\n+c\n+d\n+e\n") == "; added text: \"$long…\", \"b\", \"c\" and 2 more lines"
 }
 
 test "a linked pair and a claim name their peer" {
@@ -38,14 +47,14 @@ test "a linked pair and a claim name their peer" {
     from.parsed.claim_units.push(doclint.markdown.ClaimUnit { kind: .Paragraph, span: claim })
     let docs: Vec<doclint.workspace.LoadedDoc> = [doc_of("one.md", "One.\n"), from]
 
-    let pair = peer_item(docs, 0, .LinkedPair, 1, 0, doclint.workspace.SemanticPeer { link: 0, unit: .None })
+    let pair = peer_item(docs, active_rule(), .LinkedPair, 1, 0, doclint.workspace.SemanticPeer { link: 0, unit: .None })
     assert pair.position == doclint.Position.at(1, 5) && pair.subject == "one.md"
     assert pair.input.state(docs) == "{\"mode\":\"linked_pair\",\"source\":{\"path\":\"p.md\",\"content\":\"See [one](one.md).\\n\"},\"linked\":{\"path\":\"one.md\",\"content\":\"One.\\n\"}}"
     let f = finding_of(pair, .LinkedPair { targets: .None }, docs)
     assert f.message == "semantic rule `r` judged this document and the linked `one.md` defective: DEFECT"
     assert f.file.as_str() == "p.md" && f.remedy == "Reconcile the two documents until this holds: CLEAN"
 
-    let cited = peer_item(docs, 0, .ClaimCitation, 1, 0, doclint.workspace.SemanticPeer { link: 0, unit: .Some(0) })
+    let cited = peer_item(docs, active_rule(), .ClaimCitation, 1, 0, doclint.workspace.SemanticPeer { link: 0, unit: .Some(0) })
     assert cited.position == doclint.Position.at(1, 1) && cited.subject == digest(["See [one](one.md).", "one.md"])
     assert cited.input.state(docs) == "{\"mode\":\"claim_citation\",\"path\":\"p.md\",\"claim\":\"See [one](one.md).\",\"cited\":{\"path\":\"one.md\",\"content\":\"One.\\n\"}}"
     let g = finding_of(cited, .ClaimCitation { targets: .None }, docs)
@@ -55,7 +64,7 @@ test "a linked pair and a claim name their peer" {
 test "entity pairs touch a target once and are reported on it" {
     let docs: Vec<doclint.workspace.LoadedDoc> = [doc_of("a.md", "A"), doc_of("b.md", "B"), doc_of("c.md", "C"), doc_of("d.md", "D"), doc_of("e.md", "E")]
     let members: Vec<(u64, Entity)> = [(0, .Text("core")), (1, .Text("core")), (2, .Text("1")), (3, .Int(1)), (4, .Int(1))]
-    let items = entity_pairs(loaded(docs, [false, true, false, true, true]), 0, "team", members)
+    let items = entity_pairs(loaded(docs, [false, true, false, true, true]), active_rule(), "team", members)
     assert items.len() == 2
     // Sent in path order whichever member is the target, and reported on the target.
     assert items[0].file == 1 && items[0].subject == "a.md" && items[0].also == .None

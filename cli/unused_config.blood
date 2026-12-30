@@ -3,8 +3,9 @@
 ///
 /// Globs, kinds, and rules are judged by the selection alone, and one counts as used whenever that
 /// leaves a doubt, since removing a working entry costs more than keeping a dead one. Only
-/// `ignore_rules` entries need the documents: the offline rules run without the entries, to see
-/// whether the rules they turn off find anything. No semantic rule ever runs.
+/// two keys need the documents. For `ignore_rules`, the offline rules run without the entries, to see
+/// whether the rules they turn off find anything. For `ignore_paths`, the references of the documents
+/// are gathered as the rule does. No semantic rule ever runs.
 namespace doclint.cli
 
 priv const EXTEND_IGNORE: str = "settings.extend_ignore"
@@ -28,6 +29,8 @@ priv enum Reason {
     HidesUnreadFiles
     /// The rules of an `ignore_rules` entry find nothing.
     HidesNoFinding
+    /// An `ignore_paths` glob matches no reference its rule would check.
+    ExemptsNoReference
     /// A `prefix_roots` entry expands to something that is no directory.
     NoDirectory(doclint.RepoPath)
     /// Not judged: the walk without `extend_ignore` failed with this message.
@@ -39,10 +42,12 @@ priv enum Reason {
     RuleNotEvaluated(str)
     /// Not judged: the check without the `ignore_rules` entry failed with this message.
     CheckFailed(str)
+    /// Not judged: gathering the references an `ignore_paths` glob may match failed with this message.
+    ReferencesUnknown(str)
 }
 
 /// Whether the entry could not be judged.
-priv fn Reason.is_doubt(r: Reason) -> bool { r is .HiddenFilesUnknown(_) | .DirectoryUnknown(_) | .RuleNotEvaluated(_) | .CheckFailed(_) }
+priv fn Reason.is_doubt(r: Reason) -> bool { r is .HiddenFilesUnknown(_) | .DirectoryUnknown(_) | .RuleNotEvaluated(_) | .CheckFailed(_) | .ReferencesUnknown(_) }
 
 pub fn Reason.message(r: Reason) -> str {
     match r {
@@ -53,9 +58,10 @@ pub fn Reason.message(r: Reason) -> str {
         .HidesNothing => "matches no file that is not ignored already",
         .HidesUnreadFiles => "hides only files that no rule reads",
         .HidesNoFinding => "the rules it turns off would report nothing",
+        .ExemptsNoReference => "matches no reference that the rule would check in its documents",
         .NoDirectory(root) => "`${root.as_str()}` is not a directory",
-        .HiddenFilesUnknown(error) | .DirectoryUnknown(error) => error.clone(),
-        .RuleNotEvaluated(code) => "it turns off `$code`, which runs only with `--diff-base` or `--semantic`",
+        .HiddenFilesUnknown(error) | .DirectoryUnknown(error) | .ReferencesUnknown(error) => error.clone(),
+        .RuleNotEvaluated(code) => "it turns off `$code`, which runs only with `--diff-base` or in a Tier 3 run",
         .CheckFailed(error) => "the check without it failed: $error",
     }
 }
@@ -71,11 +77,13 @@ priv fn Reason.remedy(r: Reason) -> str {
         .HidesUnreadFiles => "remove the glob, but keep it if a wikilink would then resolve to one of these files, if findings should not suggest them, or if it keeps the check out of a very large directory",
         // Entries can depend on each other, so only removing all of them is judged.
         .HidesNoFinding => "remove it together with every other `ignore_rules` entry listed as unused, so that the rules check new text, or keep it if they are off on purpose",
+        .ExemptsNoReference => "correct the glob, or remove it; it must match the path as the document writes it, without a leading `./`, a line number, or an `#anchor`; if you also remove an `ignore_rules` entry, do that first and run `--unused-config` again",
         .NoDirectory(_) => "correct the directory, or remove the entry",
         .HiddenFilesUnknown(_) => "keep a glob that is there because a check cannot read what it ignores; to judge the others, run where everything can be read",
         .DirectoryUnknown(_) => "keep the entry, or run where its directory can be read to judge it",
         .RuleNotEvaluated(_) => "keep the entry; to judge the other rules of a prefix or `ALL`, list their IDs instead",
         .CheckFailed(_) => "keep the entry if a rule it turns off causes the error; otherwise correct the error to judge the entry",
+        .ReferencesUnknown(_) => "keep the entry, or correct the error to judge it",
     }
 }
 
@@ -207,12 +215,11 @@ priv fn hides(policy: doclint.config.CompiledPolicy, entry: doclint.config.Place
     policy.ignore_entry(entry).rules.contains(f.code.code()) && (entry.kind.is_none() || entry.kind == policy.for_doc(f.file).kind)
 }
 
-/// Findings of an offline check of the whole tree below `root`. Inline exceptions apply, a baseline
-/// does not.
+/// Findings of an offline check of the whole tree below `root`. Inline exceptions apply.
 priv fn findings_of(root: str, policy: doclint.config.CompiledPolicy) -> Vec<doclint.Finding> needs { doclint.workspace.Sources, doclint.workspace.Paths, doclint.git.Ignores, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { CliError } {
     // Selected again because the indexes of a registry rule depend on which rules are on.
     let selection = doclint.workspace.Selection.with_diff(root, policy, [], .NotRequested) catch { e => fail failed(e.message()) }
-    let linted = doclint.rules.lint(policy, mut selection) catch { e => fail failed(e.message()) }
+    let linted = doclint.rules.lint(policy, mut selection, .None) catch { e => fail failed(e.message()) }
     linted.checked.findings.clone()
 }
 
@@ -245,7 +252,7 @@ priv fn judge_ignored_files(t: Tree, root: str, mut out: UnusedConfig) needs { s
     let readers = readers_of(t, files)
     // The walk followed the other globs, so only these can match a file it found.
     let judged = std.tasks.par_map_dynamic(files, 256) { path =>
-        let globs = t.policy.settings.ignore_set.matching_from(t.policy.settings.own_ignores, path)
+        let globs = t.policy.settings.ignore_set.matching_from(t.policy.settings.own_ignores, path.as_str())
         let read = !globs.is_empty() && is_read(t.policy, readers, path)
         Hidden { globs, read }
     }
@@ -366,7 +373,9 @@ priv fn judge_kinds(t: Tree) -> Vec<Vec<Entry>> {
 
 /// Reports what is unused in each custom rule, except one that rule selection turns off: that is off
 /// on purpose.
-priv fn judge_rules(t: Tree, mut out: UnusedConfig) needs { doclint.workspace.Paths } {
+priv fn judge_rules(t: Tree, mut out: UnusedConfig) needs { doclint.workspace.Sources, doclint.workspace.Paths, std.tasks.Tasks } {
+    // The parsed documents, or why they cannot be loaded; read for the first rule that needs them.
+    let loaded: Option<Result<doclint.workspace.LoadedDocs, str>> = .None
     for i in 0..t.policy.custom_rules.len() {
         if t.policy.custom_is_deselected(i) { continue }
         let rule: view doclint.config.CustomRule = t.policy.custom_rules[i]
@@ -376,7 +385,8 @@ priv fn judge_rules(t: Tree, mut out: UnusedConfig) needs { doclint.workspace.Pa
             let unmatched = if pairs_entities(rule) { docs.unmatched_files(indexed_documents(t)) } else { docs.unmatched_files(t.selection.targets) }
             glob_entries(table, id, docs, unmatched)
         } else { [] }
-        if globs.is_empty() && t.selection.documents_of(t.policy, i).is_empty() {
+        let documents = t.selection.documents_of(t.policy, i)
+        if globs.is_empty() && documents.is_empty() {
             let why: Reason = if rule is .Registry(_) { .HasNoIndex } else { .RunsOnNoDocument }
             out.add(Entry { key: table.clone(), name: .Some(id.clone()), value: .None, why })
         }
@@ -390,7 +400,28 @@ priv fn judge_rules(t: Tree, mut out: UnusedConfig) needs { doclint.workspace.Pa
             }
             out.add(Entry { key: "$table.prefix_roots", name: .Some(id.clone()), value: .Some(p.prefix.clone()), why })
         }
+        // Without documents, the globs go with the rule.
+        if documents.is_empty() || refs.ignore_paths.is_empty() { continue }
+        if loaded.is_none() {
+            loaded = .Some(match try doclint.workspace.LoadedDocs.load(t.selection, t.ix, t.policy) { .Ok(docs) => .Ok(docs), .Err(e) => .Err(e.message()) })
+        }
+        if loaded is .Some(docs) { judge_exemptions(t, refs, docs, documents, mut out) }
     }
+}
+
+/// Reports the `ignore_paths` globs of `rule` that no reference in `documents` needs, or all of them as
+/// unchecked when that is not known.
+priv fn judge_exemptions(t: Tree, rule: doclint.config.PathRefsRule, loaded: Result<doclint.workspace.LoadedDocs, str>, documents: Vec<doclint.RepoPath>, mut out: UnusedConfig) needs { doclint.workspace.Paths } {
+    let globs: view Vec<str> = rule.ignore_paths.patterns
+    let idle = match loaded {
+        .Ok(docs) => doclint.rules.idle_exemptions(t.policy, t.ix, docs, rule, documents) catch { e =>
+            doclint.rules.IdleExemptions { unused: [], unknown: [(glob.clone(), e.message()) for glob in globs] }
+        },
+        .Err(why) => doclint.rules.IdleExemptions { unused: [], unknown: [(glob.clone(), why.clone()) for glob in globs] },
+    }
+    let key = "rules.path_refs.ignore_paths"
+    for glob in idle.unused { out.add(Entry { key: key.clone(), name: .Some(rule.header.id.clone()), value: .Some(glob.clone()), why: .ExemptsNoReference }) }
+    for (glob, why) in idle.unknown { out.add(Entry { key: key.clone(), name: .Some(rule.header.id.clone()), value: .Some(glob.clone()), why: .ReferencesUnknown(why.clone()) }) }
 }
 
 /// An entry for each of `globs`, the ones of `docs` that match no document.

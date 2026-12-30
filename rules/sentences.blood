@@ -1,0 +1,327 @@
+/// The sentences of a searched text, compared one by one to tell new text from old
+/// (`src/rules/custom/sentences.rs`).
+///
+/// A sentence never crosses a block edge of the parsed document, nor a line break in a code block
+/// or the frontmatter.
+namespace doclint.rules
+
+/// One sentence of a `SearchText`.
+priv struct Sentence {
+    /// Bytes in the text, block markers before the sentence included.
+    at: doclint.text.Range
+    /// Where the sentence goes on after its block markers.
+    text_start: u64
+    /// The sentence on one line, without block markers: equal for a rewrapped sentence.
+    normalized: str
+}
+
+/// How a block is written.
+@derive(Copy, Eq)
+priv enum Syntax {
+    Markdown
+    Table
+    /// Code or YAML, where no character is a Markdown marker, except the `>` that each further line
+    /// of a code block in this many quotes starts with.
+    Literal { quotes: u64 }
+}
+
+/// Every sentence of `doc`, frontmatter included, as normalized text.
+priv fn all_sentences(doc: doclint.workspace.LoadedDoc) -> Vec<str> {
+    let out: Vec<str> = []
+    if doc.parsed.frontmatter.yaml() is .Some(yaml) {
+        for s in sentences_of(part_text(doc, yaml), doc) { out.push(s.normalized.clone()) }
+    }
+    for s in sentences_of(body_text(doc), doc) { out.push(s.normalized.clone()) }
+    out
+}
+
+/// Sentences of `t`, a part of `doc`, in text order: everything but whitespace, block markers
+/// without text, and the lines of a table.
+priv fn sentences_of(t: SearchText, doc: doclint.workspace.LoadedDoc) -> Vec<Sentence> {
+    let text: view str = t.text
+    let cuts = part_edges(t, doc)
+    cuts.push(0)
+    cuts.push(text.len())
+    cuts.sort()
+    let headings = heading_starts(t, doc)
+
+    let out: Vec<Sentence> = []
+    // Start of markers that a block edge separates from their text, as in a loose list.
+    let markers: Option<u64> = .None
+    for i in 1..cuts.len() {
+        let start = cuts[i - 1]
+        let end = cuts[i]
+        if start == end { continue }
+        let block = doclint.text.cut(text, start, end)
+        let syntax = syntax_at(t, doc, start)
+        let from = match syntax {
+            .Literal { quotes } => if start > 0 && text.byte(start - 1) == '\n' { start + quotes_len(block, quotes) } else { start },
+            _ => start + markers_len(block),
+        }
+        let range_start = doclint.text.skip_space(text, start, end)
+        let is_heading = headings.contains(start)
+        if from == end {
+            // An empty item or heading has no text on the line of its marker.
+            if is_heading || block.contains("\n") { markers = .None } else if range_start < end && markers.is_none() { markers = .Some(range_start) }
+            continue
+        }
+        let text_end = if is_heading { start + heading_text_len(block) } else { end }
+        let first = out.len()
+        while from < text_end && doclint.text.skip_space(text, from, text_end) < text_end {
+            let next = sentence_end(text, from, text_end)
+            let normalized = on_one_line(doclint.text.cut(text, from, next))
+            if syntax != .Table || !is_table_line(normalized) {
+                let at = doclint.text.range(markers ?? range_start, doclint.text.rskip_space(text, from, next))
+                markers = .None
+                out.push(Sentence { at, text_start: from, normalized })
+            }
+            from = next
+            range_start = doclint.text.skip_space(text, from, text_end)
+        }
+        // What closes a heading belongs to its last sentence.
+        if out.len() > first {
+            let last = out.len() - 1
+            let closed = doclint.text.rskip_space(text, start, end)
+            if closed > out[last].at.to { out[last].at.to = closed }
+        }
+    }
+    out
+}
+
+/// Offsets in `t.text` where a block starts or ends, unsorted. Every line of a code block and of the
+/// frontmatter counts as a block of its own.
+priv fn part_edges(t: SearchText, doc: doclint.workspace.LoadedDoc) -> Vec<u64> {
+    let edges: Vec<u64> = []
+    if t.at.from < doc.parsed.body.from {
+        push_line_ends(doc.source, t.at, mut edges)
+    } else {
+        for edge in doc.parsed.block_edges { edges.push(edge) }
+        for block in doc.parsed.code_blocks { push_line_ends(doc.source, block.span.bytes, mut edges) }
+    }
+    [searched_offset(t, edge - t.at.from) for edge in edges if t.at.from <= edge && edge <= t.at.to]
+}
+
+priv fn push_line_ends(source: str, r: doclint.text.Range, mut out: Vec<u64>) {
+    let at = r.from
+    while doclint.text.find_byte(source, '\n', at) is .Some(end) && end < r.to {
+        at = end + 1
+        out.push(at)
+    }
+}
+
+/// Offsets in `t.text` where a heading starts. The frontmatter has none.
+priv fn heading_starts(t: SearchText, doc: doclint.workspace.LoadedDoc) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    if t.at.from < doc.parsed.body.from { return out }
+    for heading in doc.parsed.headings {
+        if heading.span.bytes.from >= t.at.from { out.insert(searched_offset(t, heading.span.bytes.from - t.at.from)) }
+    }
+    out
+}
+
+/// How the text at `offset` of `t.text` is written.
+priv fn syntax_at(t: SearchText, doc: doclint.workspace.LoadedDoc, offset: u64) -> Syntax {
+    if t.at.from < doc.parsed.body.from { return .Literal { quotes: 0 } }
+    let at = t.at.from + written_offset(t, offset)
+    for block in doc.parsed.code_blocks {
+        let code = block.span.bytes
+        if !code.contains(at) { continue }
+        let quotes: u64 = 0
+        let i = code.from
+        while i > 0 && doc.source.byte(i - 1) != '\n' {
+            i -= 1
+            if doc.source.byte(i) == '>' { quotes += 1 }
+        }
+        return .Literal { quotes }
+    }
+    if doc.parsed.tables.any({ table => table.contains(at) }) { .Table } else { .Markdown }
+}
+
+/// `true` for the delimiters of a table, which the parser leaves between its cells.
+priv fn is_table_line(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != '|' && b != '-' && b != ':' && b != ' ' && b != '>' { return false }
+    }
+    s.contains("|")
+}
+
+/// Bytes of the heading `block` before its underline or its closing `#` marks.
+priv fn heading_text_len(block: str) -> u64 {
+    let end = doclint.text.rskip_space(block, 0, block.len())
+    let written = doclint.text.cut(block, 0, end)
+    if doclint.text.rfind(written, "\n") is .Some(at) {
+        let from = at + 1
+        while from < end && (is_blank_byte(block.byte(from)) || block.byte(from) == '>') { from += 1 }
+        let mark = if from < end { block.byte(from) } else { '=' }
+        let is_underline = mark == '=' || mark == '-'
+        for i in from..end { if block.byte(i) != mark { is_underline = false } }
+        return if is_underline { at } else { end }
+    }
+    let text = end
+    while text > 0 && block.byte(text - 1) == '#' { text -= 1 }
+    if text > 0 && is_blank_byte(block.byte(text - 1)) { text } else { end }
+}
+
+priv fn is_blank_byte(b: u8) -> bool { b == ' ' || b == '\t' }
+
+/// Bytes of the list, task, heading, and quote markers that `block` starts with.
+priv fn markers_len(block: str) -> u64 {
+    let at = doclint.text.skip_space(block, 0, block.len())
+    while after_marker(block, at) is .Some(next) { at = doclint.text.skip_space(block, next, block.len()) }
+    at
+}
+
+/// Bytes of up to `quotes` quote markers that the code line `line` starts with.
+priv fn quotes_len(line: str, quotes: u64) -> u64 {
+    let at: u64 = 0
+    for _ in 0..quotes {
+        let mark = doclint.text.skip_space(line, at, line.len())
+        if mark == line.len() || line.byte(mark) != '>' { break }
+        at = mark + 1
+    }
+    at
+}
+
+/// Where the one block marker at `at` of `s` ends.
+priv fn after_marker(s: str, at: u64) -> Option<u64> {
+    if at == s.len() { return .None }
+    let b = s.byte(at)
+    if b == '>' { return .Some(at + 1) }
+    let next = at + 1
+    if std.text.is_ascii_digit(b) {
+        next = std.text.skip_bytes(s, at, std.text.is_ascii_digit)
+        if next == s.len() || (s.byte(next) != '.' && s.byte(next) != ')') { return .None }
+        next += 1
+    } else if b == '#' {
+        while next < s.len() && s.byte(next) == '#' { next += 1 }
+    } else if b == '[' {
+        let task = at + 2 < s.len() && s.byte(at + 2) == ']' && (s.byte(at + 1) == ' ' || s.byte(at + 1) == 'x' || s.byte(at + 1) == 'X')
+        if !task { return .None }
+        next = at + 3
+    } else if b != '-' && b != '*' && b != '+' { return .None }
+    if next == s.len() || std.text.is_whitespace(std.text.decode_char(s, next).c) { .Some(next) } else { .None }
+}
+
+/// End of the first sentence of `s[from..to]`, the punctuation that ends it included.
+///
+/// A sentence ends at `.`, `!`, or `?`, with any closing quotes, brackets, and emphasis, before
+/// whitespace, unless the text goes on in lowercase, as after `e.g.`. The full-width forms need no
+/// whitespace.
+priv fn sentence_end(s: str, from: u64, to: u64) -> u64 {
+    let at = from
+    while at < to {
+        let d = std.text.decode_char(s, at)
+        at += d.len
+        if !ends_sentence(d.c) { continue }
+        let last = d.c
+        while at < to {
+            let more = std.text.decode_char(s, at)
+            if !ends_sentence(more.c) { break }
+            last = more.c
+            at += more.len
+        }
+        while at < to {
+            let more = std.text.decode_char(s, at)
+            if !closes_sentence(more.c) { break }
+            at += more.len
+        }
+        if is_full_width_end(last) { return at }
+        if at == to || !std.text.is_whitespace(std.text.decode_char(s, at).c) { continue }
+        let next = at
+        let goes_on = false
+        while next < to {
+            let more = std.text.decode_char(s, next)
+            if doclint.text.is_word(more.c) && more.c != '_' {
+                goes_on = doclint.markdown.is_lowercase(more.c)
+                break
+            }
+            next += more.len
+        }
+        if !goes_on { return at }
+    }
+    to
+}
+
+/// `。`, `！`, and `？`.
+priv fn is_full_width_end(c: u32) -> bool { c == 0x3002 || c == 0xFF01 || c == 0xFF1F }
+
+priv fn ends_sentence(c: u32) -> bool { c == '.' || c == '!' || c == '?' || is_full_width_end(c) }
+
+/// ASCII closers, then `”`, `’`, `»`, `」`, `』`, and `）`.
+priv fn closes_sentence(c: u32) -> bool {
+    c == '"' || c == '\'' || c == ')' || c == ']' || c == '}' || c == '*' || c == '_' || c == '`' || c == '~'
+        || c == 0x201D || c == 0x2019 || c == 0xBB || c == 0x300D || c == 0x300F || c == 0xFF09
+}
+
+/// `s` on one line, without the quote marker of each further line.
+priv fn on_one_line(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let at: u64 = 0
+    // Whether only whitespace and quote markers came since a line break.
+    let fresh = false
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if std.text.is_whitespace(d.c) || (fresh && d.c == '>') {
+            if d.c == '\n' { fresh = true }
+            at += d.len
+            continue
+        }
+        let from = at
+        while at < s.len() {
+            let more = std.text.decode_char(s, at)
+            if std.text.is_whitespace(more.c) { break }
+            at += more.len
+        }
+        if !out.is_empty() { out.push(" ") }
+        out.push(doclint.text.cut(s, from, at))
+        fresh = false
+    }
+    out
+}
+
+/// What the bytes `found` of `text` touch of the sentence: that text on one line, and the bytes of
+/// `normalized` it covers.
+priv fn touched_part(s: Sentence, text: str, found: doclint.text.Range) -> (str, doclint.text.Range) {
+    // From its text on, a sentence also has the whitespace and quote marker of a line break before
+    // it, which `normalized` drops.
+    let first = std.num.min(s.at.from, s.text_start)
+    let start = std.num.max(found.from, first)
+    let end = std.num.min(found.to, s.at.to)
+    let matched = if start < end { on_one_line(doclint.text.cut(text, start, end)) } else { "" }
+    let from = s.len_until(text, start)
+    let to = s.len_until(text, end)
+    if from < s.normalized.len() && s.normalized.byte(from) == ' ' { from += 1 }
+    (matched, doclint.text.range(from, std.num.max(from, to)))
+}
+
+/// Bytes of `normalized` that stand for the sentence up to byte `at` of `text`. Text up to an offset
+/// normalizes to the start of the sentence, except for the space that a line break or a run of
+/// whitespace became, and for what closes a heading.
+priv fn Sentence.len_until(s: Sentence, text: str, at: u64) -> u64 {
+    if at <= s.text_start { 0 } else { std.num.min(on_one_line(doclint.text.cut(text, s.text_start, at)).len(), s.normalized.len()) }
+}
+
+/// Longest quote of a new sentence, in characters.
+priv const MAX_QUOTED: u64 = 200
+
+/// At most `MAX_QUOTED` characters of `sentence` with the bytes `found` in the middle, or from the
+/// start of `found` when that is longer. `…` marks each side that was cut.
+priv fn quote_around(sentence: str, found: doclint.text.Range) -> str {
+    let total = doclint.text.char_count(sentence, 0, sentence.len())
+    if total <= MAX_QUOTED { return sentence.clone() }
+    let shown = doclint.text.char_count(sentence, found.from, found.to)
+    let around = if shown < MAX_QUOTED { (MAX_QUOTED - shown) / 2 } else { 0 }
+    let before = doclint.text.char_count(sentence, 0, found.from)
+    let start = std.num.min(if before > around { before - around } else { 0 }, total - MAX_QUOTED)
+    let from = char_offset(sentence, 0, start)
+    let to = char_offset(sentence, from, MAX_QUOTED)
+    "${if from > 0 { "…" } else { "" }}${doclint.text.cut(sentence, from, to)}${if to < sentence.len() { "…" } else { "" }}"
+}
+
+/// Offset of the character `count` characters after the one at `from`.
+priv fn char_offset(s: str, from: u64, count: u64) -> u64 {
+    let at = from
+    for _ in 0..count { at += std.text.decode_char(s, at).len }
+    at
+}

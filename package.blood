@@ -2,7 +2,7 @@
 /// <https://github.com/dylanfetch/doclint>, which is the reference.
 Package {
     name: "doclint"
-    version: "0.3.0"
+    version: "0.3.1"
     entry: "doclint.main"
     toolchain: "0.0.26"
     deps: [

@@ -113,12 +113,6 @@ pub fn check_custom_id(raw: str) fails { RuleIdError } {
 /// A built-in rule or a validated custom rule. Ordered and compared by its code text.
 pub enum RuleId { Builtin(BuiltinRule), Custom(str) }
 
-pub fn RuleId.parse(raw: str) -> RuleId fails { RuleIdError } {
-    if BuiltinRule.from_code(raw) is .Some(r) { return .Builtin(r) }
-    check_custom_id(raw)?
-    .Custom(raw.clone())
-}
-
 pub fn RuleId.code(id: RuleId) -> str { match id { .Builtin(r) => r.code(), .Custom(c) => c.clone() } }
 
 impl std.Eq for RuleId { fn eq(a: RuleId, b: RuleId) -> bool { a.code() == b.code() } }

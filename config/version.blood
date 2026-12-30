@@ -1,0 +1,43 @@
+/// `settings.min_version`: the oldest `doclint` a config works with (`src/config/version.rs`).
+namespace doclint.config
+
+/// The numbers of a `MAJOR.MINOR.PATCH` release: exactly three, without a sign, leading zeros, or a
+/// suffix.
+priv fn release(text: str) -> Option<(u64, u64, u64)> {
+    let numbers: Vec<u64> = [(std.num.parse_u64(part) ?? return .None) for part in text.split(".")]
+    // Whatever else the parser reads does not print the same again.
+    if numbers.len() != 3 || "${numbers[0]}.${numbers[1]}.${numbers[2]}" != text { return .None }
+    .Some((numbers[0], numbers[1], numbers[2]))
+}
+
+/// Checks `settings.min_version` before anything else is validated: a config for a newer release may
+/// use keys this one does not know, and the version is then the error that helps. A value that is no
+/// string passes, because the validation reports it.
+priv fn require_supported(root: Node) fails { ConfigError } {
+    let settings = root.get("settings") ?? return
+    let value = settings.get("min_version") ?? return
+    let .Str(wanted) = value.val else { return }
+    let .Some(needed) = release(wanted) else {
+        fail invalid("settings.min_version", "`$wanted` is not a version; write three plain numbers, such as `0.3.1`")
+    }
+    let .Some(running) = release(doclint.VERSION) else { return }
+    if needed > running { fail .TooNew { needed: wanted.clone() } }
+}
+
+test "versions compare by number and have one spelling" {
+    assert release("0.10.0") > release("0.9.0") && release("1.0.0") > release("0.99.99") && release("0.3.2") > release("0.3.1")
+    for text in ["", "0.4", "0.3.1.1", "v0.3.1", ">=0.3.1", "0.3.1-rc.1", "0.4.x", "0..4", " 0.3.1", "+0.3.1", "0.04.0", "0.4.99999999999999999999"] {
+        assert release(text).is_none()
+        assert parse_error("[settings]\nmin_version = '$text'") == "invalid config at settings.min_version: `$text` is not a version; write three plain numbers, such as `0.3.1`"
+    }
+}
+
+test "only a version that is too new hides the other errors" {
+    assert release(doclint.VERSION).is_some()
+    for needed in ["0.0.0", doclint.VERSION.clone()] { assert parse_error("settings.min_version = '$needed'") == "ok" }
+    let rest = "new_key = 1\n[[rules.new_family]]\n"
+    assert parse_error("[settings]\nmin_version = '999.0.0'\n$rest") == "this config needs doclint 999.0.0 or later; this is ${doclint.VERSION}; upgrade doclint"
+    assert parse_error("[settings]\nmin_version = '0.1.0'\n$rest").contains("unknown field")
+    assert parse_error("[settings]\nmin_version = 0.4").contains("invalid type: floating point `0.4`, expected a string")
+    assert parse_error("[settings]\nmin_version = '999.0.0'\n[oops").contains("TOML parse error at line 3")
+}

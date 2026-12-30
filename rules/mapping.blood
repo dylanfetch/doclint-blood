@@ -1,0 +1,118 @@
+/// The `prefix_roots` entry that would resolve a missing reference
+/// (`src/rules/custom/path_refs/mapping.rs`).
+namespace doclint.rules
+
+/// Finds the `prefix_roots` entries for the missing references of one run.
+///
+/// Directories come from the index in memory. The disk is asked once about each distinct path, and
+/// only for a reference whose leading directories exist in one other place.
+priv struct Mappings {
+    run: view Run
+    /// Directory name to the directories a remedy may suggest, gathered on first use.
+    by_name: Option<Map<str, Vec<doclint.RepoPath>>>
+    /// Directories that hold a document, gathered on first use.
+    document_dirs: Option<Vec<doclint.RepoPath>>
+    /// What each path asked about names, or `None` when the lookup failed.
+    kinds: Map<doclint.RepoPath, Option<doclint.workspace.PathKind>>
+    /// Whether each entry leaves every document's own paths alone.
+    safe: Map<str, bool>
+}
+
+priv fn new_mappings(run: view Run) -> Mappings { Mappings { run, by_name: .None, document_dirs: .None, kinds: Map.new(), safe: Map.new() } }
+
+/// The report of `d`, whose remedy also offers the entry that would resolve a missing reference.
+priv fn complete_report(mut m: Mappings, rule: doclint.config.PathRefsRule, d: Defective) -> Report needs { doclint.workspace.Paths } {
+    let report = d.report.clone()
+    // An own remedy of the rule replaces this one.
+    if rule.header.remedy.is_none() && d.missing is .Some(r) && m.entry_for(rule, r) is .Some(entry) {
+        let or = if report.remedy.ends_with("?") { " Or" } else { ", or" }
+        report.remedy.push("$or map it in `prefix_roots`: `$entry`")
+    }
+    report
+}
+
+/// The entry that makes the missing reference `r` resolve, as TOML: its shortest leading part that is
+/// nothing at the lint root, mapped to the only directory that ends in the leading directories of
+/// the reference.
+///
+/// `None` when there is no such directory or several, when the reference does not exist there either,
+/// when a lookup fails, and when the entry could redirect a reference that resolves today.
+priv fn Mappings.entry_for(mut m: Mappings, rule: doclint.config.PathRefsRule, r: PathRef) -> Option<str> needs { doclint.workspace.Paths } {
+    let path = exemptible(r.written)
+    // Any other spelling that needs normalizing, `..` included, is no plain prefix.
+    if doclint.text.trim_end_matches(path, "/") != r.target.as_str() || shorthand(r.written, rule).is_some() { return .None }
+    let leading = r.target.parent() ?? return .None
+    let found = m.only_directory(leading) ?? return .None
+    let whole: view str = leading.as_str()
+    let end: u64 = 0
+    while true {
+        end = doclint.text.find_byte(whole, '/', end + 1) ?? whole.len()
+        let part = (try doclint.RepoPath.parse(doclint.text.cut(whole, 0, end))).ok() ?? return .None
+        if (m.kind(part) ?? return .None) is .Missing { break }
+        if end == whole.len() { return .None }
+    }
+    let there = (try found.join(r.target.file_name())).ok() ?? return .None
+    if !accepts(r.spelling, m.kind(there) ?? return .None) { return .None }
+    let above = doclint.text.strip_suffix(found.as_str(), doclint.text.tail(whole, end)) ?? return .None
+    let root = (try doclint.RepoPath.parse(above)).ok() ?? return .None
+    let prefix = doclint.text.cut(whole, 0, end)
+    let dot = doclint.text.cut(r.written, 0, r.written.len() - path.len())
+    // A JSON string is a TOML basic string too.
+    let entry = "${doclint.json.quote("$dot$prefix")} = ${doclint.json.quote(path_text(root))}"
+    let bare = "$prefix\0${root.as_str()}"
+    if !m.safe.contains(bare) { m.safe.insert(bare.clone(), m.is_safe(prefix, root)) }
+    if m.safe.lookup(bare) ?? false { .Some(entry) } else { .None }
+}
+
+/// `false` when `prefix` also names something beside a document, other than `root`.
+///
+/// A shorthand is never looked up beside its document, so the entry would take over link labels and
+/// `doc_relative` references that resolve there today. The disk is asked, since they may also name
+/// what the index leaves out.
+priv fn Mappings.is_safe(mut m: Mappings, prefix: str, root: doclint.RepoPath) -> bool needs { doclint.workspace.Paths } {
+    if m.document_dirs.is_none() {
+        let dirs: std.BTreeSet<doclint.RepoPath> = std.BTreeSet.new()
+        for path in m.run.ix.known() {
+            if doclint.workspace.is_document(m.run.policy.settings, path) && path.parent() is .Some(dir) { dirs.insert(dir.clone()) }
+        }
+        m.document_dirs = .Some(dirs.to_vec_cloned())
+    }
+    let .Some(dirs) = m.document_dirs else { return false }
+    for dir in dirs {
+        let beside = (try doclint.RepoPath.parse("${dir.as_str()}/$prefix")).ok() ?? return false
+        if beside != root && !((try m.run.ix.kind(beside)) is .Ok(.Missing)) { return false }
+    }
+    true
+}
+
+/// The directory that ends in the components of `path`, when there is exactly one.
+priv fn Mappings.only_directory(mut m: Mappings, path: doclint.RepoPath) -> Option<doclint.RepoPath> {
+    if m.by_name.is_none() {
+        let files: Vec<doclint.RepoPath> = [f.clone() for f in m.run.ix.files if doclint.workspace.is_suggestable(f)]
+        let named: Map<str, Vec<doclint.RepoPath>> = Map.new()
+        for dir in doclint.workspace.directories_of(files).to_vec_cloned() {
+            let name = dir.file_name().to_owned()
+            let same = named.remove(name) ?? []
+            same.push(dir.clone())
+            named.insert(name, same)
+        }
+        m.by_name = .Some(named)
+    }
+    let .Some(by_name) = m.by_name else { return .None }
+    let .Some(named) = by_name.get_view(path.file_name().to_owned()) else { return .None }
+    let only: Option<doclint.RepoPath> = .None
+    for dir in named {
+        let above = doclint.text.strip_suffix(dir.as_str(), path.as_str()) ?? continue
+        if !above.is_empty() && !above.ends_with("/") { continue }
+        if only.is_some() { return .None }
+        only = .Some(dir.clone())
+    }
+    only
+}
+
+priv fn Mappings.kind(mut m: Mappings, path: doclint.RepoPath) -> Option<doclint.workspace.PathKind> needs { doclint.workspace.Paths } {
+    if m.kinds.lookup(path) is .Some(known) { return known }
+    let kind = (try m.run.ix.kind(path)).ok()
+    m.kinds.insert(path.clone(), kind)
+    kind
+}

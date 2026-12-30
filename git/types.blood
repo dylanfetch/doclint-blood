@@ -14,10 +14,21 @@ pub struct GitError { pub message: str }
 @derive(Eq)
 pub struct GitContext { pub root: str }
 
-/// Sorted paths that differ from the diff base, and those among them where a submodule was
-/// added or removed.
+/// What differs from the diff base.
 @derive(Eq, Default)
-pub struct ChangedPaths { pub paths: Vec<doclint.RepoPath>, pub submodules: Vec<doclint.RepoPath> }
+pub struct ChangedPaths {
+    /// Sorted.
+    pub paths: Vec<doclint.RepoPath>
+    /// Those among them where a submodule was added or removed.
+    pub submodules: Vec<doclint.RepoPath> = []
+    /// In path order, what each changed path held at the merge base. A path that was no regular file
+    /// there has none.
+    pub base_blobs: Vec<BaseBlob> = []
+}
+
+/// Object ID of an earlier content of `path`.
+@derive(Eq)
+pub struct BaseBlob { pub path: doclint.RepoPath, pub id: str }
 
 /// Which two states a hunk compares.
 @derive(Copy, Eq, std.Name)
