@@ -50,7 +50,7 @@ priv fn toml_list(values: Vec<str>) -> str {
 }
 
 pub fn sections() -> Vec<Section> {
-    let out: Vec<Section> = [root_section(), settings_section()]
+    let out: Vec<Section> = [root_section(), settings_section(), semantic_settings_section()]
     out.append_move(kind_sections())
     out.append_move(text_rule_sections())
     out.append_move(corpus_rule_sections())
@@ -64,7 +64,7 @@ priv fn header_fields() -> Vec<SchemaKey> {
         req("id", .Text, "Unique rule ID (`[A-Za-z0-9][A-Za-z0-9._-]*`), distinct from built-in codes and `ALL`."),
         opt("severity", .Enum(doclint.vocabulary<doclint.Severity>()), "\"error\"", "Severity of the rule's findings."),
         opt("description", .Text, "", "One-line summary of the rule in `doclint rules` and `--explain`; never part of a finding. Unset uses `message`, or else a summary generated from the rule's keys."),
-        opt("message", .Text, "", "Fixed text that replaces the message of every finding. Omit it to keep the per-finding message, which names the offending path, text, or check."),
+        opt("message", .Text, "", "Fixed text that replaces the message of every finding. Omit it to keep the per-finding message, which names the offending path, text, or check. Pattern rules with `only_new_text` and semantic `diff` rules still quote the new text after it."),
         opt("remedy", .Text, "", "Fixed text that replaces the fix guidance of every finding. Omit it to keep the per-finding remedy."),
     ]
 }
@@ -82,7 +82,7 @@ Section {
             name: SCHEMA_ROOT, header: "doclint.toml",
             summary: "Whole file. A missing file means zero-config defaults.",
             keys: [
-                opt("settings", .Table("settings"), "", "Global file selection, rule selection, link settings, and the default baseline."),
+                opt("settings", .Table("settings"), "", "Global file selection, rule selection, and link settings."),
                 opt("kinds", .Tables("kinds"), "", "Document kinds; the first kind that matches a document classifies it."),
                 opt("rules", .Table("rules"), "", "Custom rules by family."),
             ],
@@ -98,12 +98,13 @@ files = ["docs/adr/*.md"]"#,
 priv fn settings_section() -> Section {
 Section {
             name: "settings", header: "[settings]",
-            summary: "Global file selection, rule selection, link settings, and the default baseline. Globs and paths are relative to the lint root; `*` stays within one directory and `**` crosses directories.",
+            summary: "Global file selection, rule selection, and link settings. Globs and paths are relative to the lint root; `*` stays within one directory and `**` crosses directories.",
             keys: [
+                opt("min_version", .Text, "", "Oldest `doclint` release this config works with, as `MAJOR.MINOR.PATCH`. An older one stops and says to upgrade, before it judges the rest of the file. Releases that predate this key report it as unknown."),
                 opt("include", .Globs, toml_list(default_include()), "Files to lint."),
-                opt("ignore", .Globs, toml_list(default_ignore()), "Files never linted. Setting it replaces the defaults; `[]` ignores nothing."),
+                opt("ignore", .Globs, toml_list(default_ignore()), "Files never linted. Setting it replaces the defaults; `[]` clears them, but `respect_gitignore` still applies."),
                 opt("extend_ignore", .Globs, "[]", "Appended to `ignore` or to its defaults."),
-                opt("respect_gitignore", .Bool, "false", "Also exclude files matched by Git ignore rules (`.gitignore`, `.git/info/exclude`, and global Git excludes) when inside a Git repository. Composes with `ignore`/`extend_ignore`; hidden dotfiles (such as `.github/`) and `.ignore` files stay unfiltered, and existing relative link targets on disk still resolve."),
+                opt("respect_gitignore", .Bool, "true", "Also exclude files matched by Git ignore rules (`.gitignore`, `.git/info/exclude`, and global Git excludes) when inside a Git repository, even a file that Git tracks. `false` keeps them. Composes with `ignore`/`extend_ignore`; hidden dotfiles (such as `.github/`) and `.ignore` files stay unfiltered, and existing relative link targets on disk still resolve."),
                 opt("select", .Selectors, "", "Exact set of enabled rules: `ALL`, rule IDs, or ID prefixes. Unset enables every default-on rule."),
                 opt("ignore_rules", .Selectors, "[]", "Rules switched off everywhere. Wins over every `select`."),
                 opt("slugger", .Enum(doclint.vocabulary<doclint.SluggerDialect>()), "\"gfm\"", "Heading anchor slugger."),
@@ -120,20 +121,19 @@ Section {
                 opt("link_extension_aliases", .TextListMap, "{}", "Replace a missing Markdown link's final published extension with each source extension in order, once. Use dotted alphanumeric extensions and nonempty lists without duplicates or self-aliases."),
                 opt("file_url_roots", .TextMap, "{}", "Maps a `file:` URL prefix to a directory, relative to the lint root or absolute, so links below it are checked. A key is an absolute path (`/home/me/vault`, `C:/vault`) or a `file:` URL, which may name a host (`file://host/share`). Hosts and drive letters match in any case, the rest of the path exactly; the longest prefix wins. A relative, root-only, `.`/`..`, or `//host/share` key is rejected."),
                 opt("ignore_unmounted_file_urls", .Texts, "[]", "`file:` URL prefixes that are not mounted on this machine: links below one are skipped instead of `LNK003`, and the verdict counts them where `LNK003` is on. Same syntax as a `file_url_roots` key, plus a whole host as `file://host`. A `file_url_roots` prefix always wins, so an entry at or below one is rejected."),
-                opt("baseline", .RepoPath, "", "Baseline file that `doclint check` reads when neither `--baseline` nor `--write-baseline` is given; the findings it records are hidden and counted as `baselined`, and a check without `--file` and `--diff-base` counts entries that match nothing as `stale`, except those of `FRZ001` and of `[[rules.semantic]]` rules. The file must exist: create it with `doclint check --write-baseline PATH`. It holds one `code|file|identity` line per accepted finding. `--baseline` with an empty file bypasses it for one run."),
+                opt("semantic", .Table("settings.semantic"), "", "How `[[rules.semantic]]` rules run."),
             ],
             example: r#"[settings]
+min_version = "0.3.1"
 include = ["**/*.md", "**/*.mdx"]
 duplicate_heading_slugs = "error"
 admonition_tab_files = ["docs/**/*.md"]
 jsx_component_files = ["**/*.mdx"]
 extend_ignore = ["vendor/**"]
-# Skip files matched by .gitignore, .git/info/exclude, and global Git excludes.
-# respect_gitignore = true
+# Also lint files matched by .gitignore, .git/info/exclude, and global Git excludes.
+# respect_gitignore = false
 select = ["ALL"]
 ignore_rules = ["STR003"]
-# Read by every `doclint check`, so create it first with `--write-baseline`.
-# baseline = "doclint-baseline.txt"
 # Links such as `app://open` are external, like `https://`.
 extend_external_schemes = ["app", "ui"]
 generated_targets = ["docs/reference/*.md"]
@@ -150,6 +150,26 @@ ignore_unmounted_file_urls = ["file://wsl.localhost/Other", "file://offline"]
 "file://wsl.localhost/Distro/home/me/vault" = "."
 "file://wsl$/Distro/home/me/vault" = ".""#,
         }
+}
+
+priv fn semantic_settings_section() -> Section {
+    Section {
+        name: "settings.semantic", header: "[settings.semantic]",
+        summary: "How `[[rules.semantic]]` rules run. Flags override it. The endpoint and the credentials have no key here.",
+        keys: [
+            opt("enabled", .Bool, "false", "Makes a plain `doclint check` run the semantic rules: it sends documents to the decision model and can spend up to `max_cost` each time. Needs `max_cost` and a model for every semantic rule. `--no-semantic` turns them off for one run."),
+            opt("model", .Text, "", "Decision model of every semantic rule without its own `model`, as listed by `doclint models`. `--model` overrides both."),
+            opt("max_cost", .Text, "", "Hard spending cap of one run in USD, as a string because the amount is exact. Unset means `0`. `--max-cost` overrides it."),
+        ],
+        example: r#"[settings.semantic]
+enabled = true
+model = "google/gemini-decision-2"
+max_cost = "0.50"
+
+[[rules.semantic]]
+id = "tone"
+criteria = { true = "The tone is hostile.", false = "The tone is neutral." }"#,
+    }
 }
 
 priv fn kind_sections() -> Vec<Section> {
@@ -296,7 +316,7 @@ priv fn text_rule_sections() -> Vec<Section> {
     [
         Section {
             name: "rules", header: "[rules]",
-            summary: "Custom rules by family. Rules are on unless a `select` or `ignore_rules` excludes their `id`, and check `live` documents only. To excuse one finding, end the line above it with `<!-- doclint-disable-next-line RULE-ID -- reason -->`.",
+            summary: "Custom rules by family. Rules are on unless a `select` or `ignore_rules` excludes their `id`, and check `live` documents only. To excuse one finding, end the line above it with `<!-- doclint-disable-next-line RULE-ID -- reason -->`; this does not work for `[[rules.semantic]]` rules and for pattern rules with `only_new_text`.",
             keys: [
                 opt("pattern", .Tables("rules.pattern"), "[]", "Regex bans and requirements."),
                 opt("vocabulary", .Tables("rules.vocabulary"), "[]", "Controlled vocabulary."),
@@ -314,6 +334,7 @@ priv fn text_rule_sections() -> Vec<Section> {
             keys: doc_rule_fields([
                 req("pattern", .Regex, "Regex searched in the document body, and in the frontmatter with `include_frontmatter`."),
                 opt("require", .Bool, "false", "`true` demands at least one match per document instead of banning matches."),
+                opt("only_new_text", .Bool, "false", "Report only sentences added since `--diff-base`, each once and quoted; the rule does not run without that flag. A sentence is new when no linted document that changed had it before, so editing, rewrapping, or moving the text around a sentence does not report it, but rewording it does. In code blocks and frontmatter, a line break also ends a sentence. Cannot be combined with `require`."),
                 opt("include_frontmatter", .Bool, "false", "Also search the raw YAML between the `---` lines, including keys and comments. It is searched apart from the body, so no match spans both. Backticks and indentation are plain text there. `exclude_urls` skips bare URLs and the wikilink targets the parser locates exactly; in YAML that does not parse, it skips nothing."),
                 opt("exclude_code_blocks", .Bool, "true", "Skip fenced and indented code blocks."),
                 opt("exclude_inline_code", .Bool, "true", "Skip inline code spans. Set `false` to catch names usually written in backticks, such as a retired flag or environment variable."),
@@ -373,13 +394,13 @@ priv fn corpus_rule_sections() -> Vec<Section> {
     [
         Section {
             name: "rules.path_refs", header: "[[rules.path_refs]]",
-            summary: "Backticked repository paths must exist. A path is written from the lint root with at least one `/`; placeholders, globs, URLs, commands, and paths Git ignores are skipped. After a file name with an extension, a line number (`:12`, `:12-20`, `:12:5`) or an `#anchor` is dropped and the file is checked. A link label that names its own link's missing target is left to `LNK001` when that rule is on. A missing file's remedy names where it may have moved: files of the same name, those sharing the most trailing directories first, never one that Git ignores or that sits below `.git` or `node_modules`.",
+            summary: "Backticked repository paths must exist. A path is written from the lint root with at least one `/`; placeholders, globs, URLs, commands, and paths Git ignores are skipped. After a file name with an extension, a line number (`:12`, `:12-20`, `:12:5`) or an `#anchor` is dropped and the file is checked. A link label that names its own link's missing target is left to `LNK001` when that rule is on. A missing file's remedy names where it may have moved: files of the same name, those sharing the most trailing directories first, never one that Git ignores or that sits below `.git` or `node_modules`. When its leading directories exist in exactly one other place that holds it, and nothing of that name lies beside a document, the remedy also gives the `prefix_roots` entry that resolves it.",
             keys: doc_rule_fields([
                 opt("prefix_roots", .TextMap, "{}", "Shorthand prefix mapped to a repository directory. The longest matching prefix wins, and `..` may not leave the directory."),
                 opt("check_dirs", .Bool, "false", "Also check paths that may name directories. A trailing `/`, a leading `./`, or a `prefix_roots` shorthand always marks one. Any other path without a file extension is checked only when its first directory exists, so `N/A`, `origin/main`, `text/html`, and `@org/pkg` are not references. A suffix without a letter, as in `org/model-1.2`, is no file extension, except after a leading `./` or a `prefix_roots` shorthand."),
                 opt("doc_relative", .Bool, "false", "Also accept a path that exists relative to its document's directory, as in a package README that names its own `src/app.py`. `prefix_roots` shorthands never resolve this way."),
-                opt("ignore_paths", .Globs, "[]", "References that are not checked, matched as written in the document apart from a leading `./` and a line number or an `#anchor`. `src/` exempts only that spelling; `ops/**` exempts everything below it."),
-                opt("fenced_flags", .Texts, "[]", "Fence info-string words whose code blocks are scanned word by word for paths too."),
+                opt("ignore_paths", .Globs, "[]", "References that are not checked, matched as written in the document apart from a leading `./`, a line number or an `#anchor`, and in a `fenced_flags` block the `--flag=` or `@` before the path. `src/` exempts only that spelling; `ops/**` exempts everything below it. The verdict counts the references this keeps from being reported."),
+                opt("fenced_flags", .Texts, "[]", "Fence info-string words whose code blocks are scanned word by word for paths too. Of `--flag=value` the value is checked, and of a file argument `@path` the path: always after `@./`, otherwise only with a file extension and when its first directory exists, so `@scope/name` is no reference, and `@org/socket.io` is one only beside a directory `org/`."),
             ]),
             example: r#"[[rules.path_refs]]
 id = "paths-exist"
@@ -509,9 +530,10 @@ priv fn semantic_sections() -> Vec<Section> {
     [
         Section {
             name: "rules.semantic", header: "[[rules.semantic]]",
-            summary: "Binary decision-model check, run only by `doclint check --semantic` and calibrated with `doclint lint-rubric`. A score of at least 0.5 is a finding. Keys of another mode are rejected.",
+            summary: "Binary decision-model check, run by `doclint check --semantic`, or by every check with `enabled` in `[settings.semantic]`, and calibrated with `doclint lint-rubric`. A score of at least 0.5 is a finding. Keys of another mode are rejected.",
             keys: doc_rule_fields([
                 opt("mode", .Enum(doclint.vocabulary<doclint.SemanticMode>()), "\"doc\"", "What one request holds: a document, a changed hunk (needs `--diff-base`), or a pair."),
+                opt("model", .Text, "", "Decision model of this rule; overrides the one in `[settings.semantic]`."),
                 req("criteria", .Table("rules.semantic.criteria"), "Contrastive description of the defect."),
                 opt("targets", .Globs, "", "Restricts the linked or cited documents that are read and sent. Only for `linked_pair` and `claim_citation`."),
                 opt("entity_field", .Text, "", "Frontmatter field whose equal scalar value, of the same YAML type, pairs documents. Required for, and only for, `shared_entity_pair`."),

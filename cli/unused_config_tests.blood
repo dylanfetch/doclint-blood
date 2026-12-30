@@ -126,7 +126,7 @@ test "an ignored rule is needed only while it would find something" {
             // Each of two entries for one finding would look unneeded by itself.
             ("ignore_rules = ['LNK001', 'LNK']\n", []),
             ("select = ['STR']\nignore_rules = ['LNK001']\n", ["LNK001: $NO_FINDING"]),
-            ("ignore_rules = ['LNKtone', 'STR']\n$tone", ["STR: $NO_FINDING", "? LNKtone: it turns off `LNKtone`, which runs only with `--diff-base` or `--semantic`"]),
+            ("ignore_rules = ['LNKtone', 'STR']\n$tone", ["STR: $NO_FINDING", "? LNKtone: it turns off `LNKtone`, which runs only with `--diff-base` or in a Tier 3 run"]),
         ]
         for (config, expected) in cases {
             let found: Vec<str> = [r.replace("settings.ignore_rules ", "") for r in rows(unused_in(files, "[settings]\n$config")?)]
@@ -161,5 +161,32 @@ test "the report reads the same in text and in JSON" {
         let clean = unused_in([("docs/a.md", "Text.\n")], "")?
         assert clean.verdict() == .Pass && clean.to_text() == "unused config: 0 entries (1 file)\n"
         assert !clean.to_json().contains("unchecked")
+    }
+}
+
+test "an exempted path glob is needed while the rule would check a reference it matches" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.tasks.PoolTasks } {
+        let text = "`src/lib.rs`, `gen/x.rs:12`, `./out/run.json`, `../up/x.md`, `src/sub`, `tools/list`,\n`@app/x.rs`, [`docs/no.md`](no.md).\n\n<!-- doclint-disable-next-line refs -- known -->\n`excused/x.rs`\n\n```text paths\nrun @flagged/x.rs --out=src/y.json\n```\n\n```text\nplain/x.rs\n```\n"
+        let files: Vec<(str, str)> = [("docs/a.md", text), ("old/a.md", "`archived/x.rs`\n"), ("skip/a.md", "`skipped/x.rs`\n"), ("src/lib.rs", "")]
+        let globs: Vec<(str, bool)> = [
+            // Whether the path exists plays no part, and neither does an inline exception.
+            ("src/lib.rs", true), ("gen/*.rs", true), ("out/**", true), ("../up/**", true), ("src/sub", true), ("@app/**", true), ("excused/**", true), ("src/y.json", true),
+            ("never/**", false), ("src/x.rs", false), ("gen/x.rs:12", false),
+            // Text the rule does not take for a reference, and documents it does not run on.
+            ("tools/list", false), ("docs/no.md", false), ("plain/**", false), ("flagged/**", false), ("--out=src/**", false), ("archived/**", false), ("skipped/**", false),
+        ]
+        let rule = "[[rules.path_refs]]\nid = 'refs'\ncheck_dirs = true\nexclude = ['skip/**']\nfenced_flags = ['paths']\nprefix_roots = { '@app' = 'src' }\n"
+        for (glob, needed) in globs {
+            let found = unused_in(files, "${rule}ignore_paths = ['$glob']\n$ARCHIVE")?
+            assert found.unchecked.is_empty() && found.unused.len() == if needed { 0 } else { 1 }
+            if !needed { assert found.unused[0].why is .ExemptsNoReference && found.unused[0].value == .Some(glob.clone()) }
+        }
+        // Without documents, the globs go with the rule.
+        let idle = "[[rules.path_refs]]\nid = 'refs'\nfiles = ['old/**']\nignore_paths = ['stale/**']\n$ARCHIVE"
+        assert rows(unused_in(files, idle)?) == ["rules.path_refs refs: runs on no linted document once `exclude` and the kind of each document apply"]
+        // A document that cannot be read leaves every glob unjudged.
+        std.sys.Fs.write("/t/bad.md", [255])?
+        let found = unused_in(files, "[[rules.path_refs]]\nid = 'refs'\nignore_paths = ['gen/**', 'stale/**']\n")?
+        assert found.unused.is_empty() && found.unchecked.len() == 2 && Reason.message(found.unchecked[0].why).contains("bad.md")
     }
 }

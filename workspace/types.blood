@@ -5,6 +5,8 @@ namespace doclint.workspace
 @derive(Eq)
 pub enum WorkspaceError {
     NoTargets { include: Vec<str> }
+    /// A check of the whole tree selected no document, but would without Git's ignore rules.
+    GitIgnoresTargets { include: Vec<str> }
     Root { root: str, source: str }
     Walk { message: str }
     UnsupportedPath { path: str, source: doclint.RepoPathError }
@@ -21,6 +23,7 @@ pub fn WorkspaceError.message(e: WorkspaceError) -> str {
         } else {
             "nothing to lint: no file that is not ignored matches `settings.include` (`${std.text.join(include, "`, `")}`); correct the globs, or see whether `settings.ignore`, `settings.extend_ignore`, or `settings.respect_gitignore` leaves the files out"
         },
+        .GitIgnoresTargets { include } => "nothing to lint: Git ignores every file that `[settings]` would otherwise select (`include`: `${std.text.join(include, "`, `")}`); set `respect_gitignore = false` under `[settings]` to lint them",
         .Root { root, source } => "cannot lint `$root`: $source",
         .Walk { message } => "cannot walk the lint root: $message",
         .UnsupportedPath { path, source } => "unsupported file name `$path`: ${source.message()}",
@@ -102,6 +105,8 @@ pub enum ExceptionDefect {
     MissingReason
     UnknownRule(str)
     SemanticRule(str)
+    /// A pattern rule with `only_new_text`, which stops reporting a text once it is merged.
+    NewTextRule(str)
     OwnRule
     SeveralLines
     Unclosed
@@ -151,6 +156,17 @@ pub struct Selection {
     pub targets: Vec<doclint.RepoPath>
     pub diff: DiffScope
     pub frozen_changed: Vec<doclint.RepoPath>
+    /// Changed paths a check without `--file` would lint, deleted and renamed-away ones included: the
+    /// documents whose earlier text `only_new_text` rules compare with.
+    pub changed_documents: Vec<doclint.RepoPath>
     /// Registry rule ID to its selected indexes.
     pub registries: std.BTreeMap<str, Vec<doclint.RepoPath>>
+    /// Unchanged documents that each `linked_pair` or `claim_citation` rule, by its ID, also judges
+    /// under a diff base, because one of their links may lead to a changed document. A rule is absent
+    /// unless a changed document exists that it may follow a link to. No document is read for this,
+    /// so whether one really links there is not known yet.
+    pub linking: std.BTreeMap<str, Vec<doclint.RepoPath>>
 }
+
+/// Text the changed documents had at the merge base of `--diff-base`.
+pub struct BaseText { pub path: doclint.RepoPath, pub text: str }

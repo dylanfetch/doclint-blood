@@ -82,9 +82,10 @@ pub fn GlobList.unmatched(g: GlobList, paths: [doclint.RepoPath]) -> Vec<str> {
     [g.patterns[i].clone() for i in 0..g.patterns.len() if !paths.any({ path => g.programs[i].accepts(path.as_str()) })]
 }
 
-/// Positions, from `first` on, of the patterns that match `path`.
-pub fn GlobList.matching_from(g: GlobList, first: u64, path: doclint.RepoPath) -> Vec<u64> {
-    [i for i in first..g.programs.len() if g.programs[i].accepts(path.as_str())]
+/// Positions, from `first` on, of the patterns that match `path`, a normalized path or a spelling
+/// of one.
+pub fn GlobList.matching_from(g: GlobList, first: u64, path: str) -> Vec<u64> {
+    [i for i in first..g.programs.len() if g.programs[i].accepts(path)]
 }
 
 priv fn GlobProgram.accepts(program: GlobProgram, path: str) -> bool { ends_in(path, program.tail) && runs_through(program.steps, path) }
@@ -381,7 +382,7 @@ test "every glob is matched on its own" {
     let paths: Vec<doclint.RepoPath> = [doclint.RepoPath.parse("docs/a.md")?]
     // One path may match several globs.
     assert globs.unmatched(paths) == ["doc/*.md"] && globs.unmatched([]).len() == 3
-    assert globs.matching_from(0, paths[0]) == [0, 2] && globs.matching_from(1, paths[0]) == [2]
+    assert globs.matching_from(0, paths[0].as_str()) == [0, 2] && globs.matching_from(1, paths[0].as_str()) == [2]
     assert globs.first(1).patterns == ["docs/*.md"] && !globs.first(1).matches_str("x/a.md")
 }
 

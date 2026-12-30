@@ -14,15 +14,23 @@ priv fn builtin(
 }
 
 /// What a custom rule family reports about one defect, in its own default wording.
-priv struct Report { position: doclint.Position, identity: doclint.FindingIdentity, message: str, remedy: str }
+priv struct Report {
+    position: doclint.Position
+    identity: doclint.FindingIdentity
+    message: str
+    remedy: str
+    /// Follows the message, a configured one included; see `doclint.with_detail`.
+    detail: str = ""
+    evidence: Option<doclint.Evidence> = .None
+}
 
 /// A finding of the custom rule `header`, whose `message` and `remedy` each replace the
 /// family's wording when set.
 priv fn custom(header: doclint.config.RuleHeader, file: doclint.RepoPath, move r: Report) -> doclint.Finding {
-    let Report { position, identity, message, remedy } = move r
+    let Report { position, identity, message, remedy, detail, evidence } = move r
     doclint.Finding {
-        code: .Custom(header.id.clone()), severity: header.severity, file: file.clone(), position, identity,
-        message: match header.message { .Some(own) => own.clone(), .None => message },
+        code: .Custom(header.id.clone()), severity: header.severity, file: file.clone(), position, identity, evidence,
+        message: doclint.with_detail(match header.message { .Some(own) => own.clone(), .None => message }, detail),
         remedy: match header.remedy { .Some(own) => own.clone(), .None => remedy },
     }
 }

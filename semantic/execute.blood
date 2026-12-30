@@ -38,7 +38,7 @@ priv fn drive(root: str, setup: Setup, client: DecisionClient, rules: Vec<doclin
     for item in items {
         let .Semantic(rule) = rules[item.rule] else { fail Stop.precondition("an item names no semantic rule") }
         let request = DecisionRequest {
-            endpoint: setup.endpoint.clone(), model: setup.model.clone(), instructions: item.input.instructions(),
+            endpoint: setup.endpoint.clone(), model: item.model.clone(), instructions: item.input.instructions(),
             when_true: rule.when_true.clone(), when_false: rule.when_false.clone(), state: item.input.state(docs),
         }
         let key = request.inference_key()

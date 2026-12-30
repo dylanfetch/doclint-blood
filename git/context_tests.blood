@@ -80,6 +80,19 @@ test "changes union all four sources with deletions and renames" {
         assert path_names(nested.paths) == "a b\u{e9}.md committed.md deleted.md new-name.md old-name.md reverted.md staged.md unstaged.md"
         assert git.changed_files_since("HEAD")?.paths.len() == 7
 
+        // Committed first and edited again: only the oldest text counts.
+        write_file(root, "docs/committed.md", "# committed\n\nchanged twice\n")?
+        let held = GitContext.require("$root/docs")?.changed_files_since("base")?.base_blobs
+        let texts = git.read_blobs([blob.id.clone() for blob in held])?
+        let names: Vec<str> = ["committed", "deleted", "old-name", "reverted", "staged", "unstaged"]
+        assert held.len() == names.len()
+        for i in 0..names.len() {
+            assert held[i].path.as_str() == "${names[i]}.md" && texts[i] == "# ${names[i]}\n\noriginal body of ${names[i]}\n"
+        }
+        let absent = "0".repeat(40)
+        assert git.read_blobs([])?.is_empty() && (try git.read_blobs([absent.clone()])).err() is .Some(e) && e.message.contains("no blob `$absent`")
+        write_file(root, "docs/committed.md", "# committed\n\nchanged\n")?
+
         for bad in ["", "-x", "nope", "a\0b"] {
             assert (try git.changed_files_since(bad)).err() == .Some(GitError { message: "`$bad` does not name a commit" })
         }

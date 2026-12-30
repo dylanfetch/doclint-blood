@@ -9,30 +9,37 @@ priv struct Shared {
     /// Loaded documents that link to each document; empty unless an active facts rule checks
     /// inbound links.
     inbound: Map<doclint.RepoPath, Vec<u64>>
+    /// Sentences from before the change, when a rule limited to new text runs.
+    known: Option<Set<str>>
+}
+
+/// What the custom rules report, unsorted.
+priv struct CustomChecked {
+    findings: Vec<doclint.Finding>
+    /// How many more a `path_refs` rule would report without its `ignore_paths`.
+    exempted_paths: u64
 }
 
 /// Runs every applicable custom rule over the loaded targets, and every registry rule on each
-/// loaded index `s` selected for it, returning the findings unsorted.
+/// loaded index `s` selected for it. Pattern rules limited to new text compare with `base` and report
+/// nothing without it.
 ///
 /// A registry rule is no document rule: the selection decides where it runs, so an index is
 /// checked once even when it is no lint target.
 ///
 /// Fails when a glossary an active rule reads is invalid, when a registry glob matches nothing, or
 /// when Git or the disk cannot say whether a referenced path or a source exists.
-priv fn check_custom(run: Run, s: doclint.workspace.Selection) -> Vec<doclint.Finding> needs { doclint.workspace.Paths, doclint.git.Ignores, std.tasks.Tasks } fails { RulesError } {
+priv fn check_custom(run: Run, s: doclint.workspace.Selection, base: Option<Vec<doclint.workspace.BaseText>>) -> CustomChecked needs { doclint.workspace.Paths, doclint.git.Ignores, std.tasks.Tasks } fails { RulesError } {
     let rules: view Vec<doclint.config.CustomRule> = run.policy.custom_rules
-    if rules.is_empty() { return [] }
-    let shared = prepare_shared(run)?
+    if rules.is_empty() { return CustomChecked { findings: [], exempted_paths: 0 } }
+    let shared = prepare_shared(run, base)?
     let targets = run.docs.targets()
-    if rules.any({ r => r is .PathRefs(_) }) {
-        let questions: Vec<doclint.git.IgnoreQuery> = []
-        let asked = std.tasks.par_map_dynamic(targets, DOC_BATCH) { at => custom_questions(run, run.docs.docs[at]) }
-        for some in move asked { questions.append_move(move some) }
-        doclint.git.Ignores.expect(questions)
-    }
     let per_doc = std.tasks.par_map_dynamic(targets, DOC_BATCH) { at => try check_custom_doc(run, run.docs.docs[at], shared) }
     let out: Vec<doclint.Finding> = []
     for found in move per_doc { match move found { .Ok(list) => out.append_move(list), .Err(e) => fail .Workspace(e) } }
+
+    let refs = gather_refs(run, targets)
+    report_refs(run, refs, mut out) catch { e => fail .Workspace(e) }
 
     for number in 0..rules.len() {
         let .Registry(rule) = rules[number] else { continue }
@@ -43,12 +50,13 @@ priv fn check_custom(run: Run, s: doclint.workspace.Selection) -> Vec<doclint.Fi
             check_registry(run, rule, run.docs.docs[at], mut out) catch { e => fail .Workspace(e) }
         }
     }
-    out
+    // Last, so that a question about an exempted path cannot fail the run.
+    CustomChecked { findings: out, exempted_paths: count_exempted(run, refs) }
 }
 
 /// Compiles each glossary once and builds the inbound map, both only when a rule that applies to
 /// some target reads them.
-priv fn prepare_shared(run: Run) -> Shared fails { RulesError } {
+priv fn prepare_shared(run: Run, base: Option<Vec<doclint.workspace.BaseText>>) -> Shared needs { std.tasks.Tasks } fails { RulesError } {
     let glossaries: std.BTreeMap<doclint.RepoPath, Vec<doclint.config.VocabEntry>> = std.BTreeMap.new()
     let needs_inbound = false
     let policy: view doclint.config.CompiledPolicy = run.policy
@@ -71,7 +79,17 @@ priv fn prepare_shared(run: Run) -> Shared fails { RulesError } {
             }
         }
     }
-    Shared { glossaries, inbound: if needs_inbound { inbound_links(run) } else { Map.new() } }
+    let known: Option<Set<str>> = .None
+    if base is .Some(texts) { known = .Some(known_sentences(policy, texts)) }
+    Shared { glossaries, inbound: if needs_inbound { inbound_links(run) } else { Map.new() }, known }
+}
+
+/// Every sentence of the documents in `base`.
+priv fn known_sentences(policy: doclint.config.CompiledPolicy, base: Vec<doclint.workspace.BaseText>) -> Set<str> needs { std.tasks.Tasks } {
+    let per_doc = std.tasks.par_map_dynamic(base, DOC_BATCH) { b => all_sentences(doclint.workspace.unlinked(b.path, b.text.clone(), .Extra, policy)) }
+    let out: Set<str> = Set.new()
+    for sentences in per_doc { for s in sentences { out.insert(s.clone()) } }
+    out
 }
 
 priv fn reads_inbound(rule: doclint.config.FactsRule) -> bool {
@@ -79,36 +97,24 @@ priv fn reads_inbound(rule: doclint.config.FactsRule) -> bool {
     false
 }
 
-/// What the rules on path references will ask Git about `doc`.
-priv fn custom_questions(run: Run, doc: doclint.workspace.LoadedDoc) -> Vec<doclint.git.IgnoreQuery> needs { doclint.workspace.Paths } {
-    let policy: view doclint.config.CompiledPolicy = run.policy
-    let place = policy.for_doc(doc.path)
-    let out: Vec<doclint.git.IgnoreQuery> = []
-    for number in 0..policy.custom_rules.len() {
-        let .PathRefs(rule) = policy.custom_rules[number] else { continue }
-        if place.custom_applies(policy, number, doc.path) { path_questions(run, rule, doc, place.builtin_applies(policy, .Lnk001), mut out) }
-    }
-    out
-}
-
-priv fn check_custom_doc(run: Run, doc: doclint.workspace.LoadedDoc, shared: Shared) -> Vec<doclint.Finding> needs { doclint.workspace.Paths, doclint.git.Ignores } fails { doclint.workspace.WorkspaceError } {
+priv fn check_custom_doc(run: Run, doc: doclint.workspace.LoadedDoc, shared: Shared) -> Vec<doclint.Finding> needs { doclint.workspace.Paths } fails { doclint.workspace.WorkspaceError } {
     let policy: view doclint.config.CompiledPolicy = run.policy
     let place = policy.for_doc(doc.path)
     let out: Vec<doclint.Finding> = []
     for number in 0..policy.custom_rules.len() {
         if !place.custom_applies(policy, number, doc.path) { continue }
         match policy.custom_rules[number] {
-            .Pattern(rule) => check_pattern(rule, doc, mut out),
+            .Pattern(rule) => check_pattern(rule, doc, shared.known, mut out),
             .Vocabulary(rule) => match rule.source {
                 .Inline(entries) => check_vocabulary(rule, entries, doc, mut out),
                 .Glossary(glossary) => {
                     if shared.glossaries.get_view(glossary) is .Some(entries) { check_vocabulary(rule, entries, doc, mut out) }
                 }
             },
-            .PathRefs(rule) => check_path_refs(run, rule, doc, place.builtin_applies(policy, .Lnk001), mut out)?,
             .Generated(rule) => check_generated(rule, run.ix, doc, mut out)?,
             .Facts(rule) => check_facts(run, rule, doc, shared.inbound, mut out),
-            .Registry(_) | .Semantic(_) => {}
+            // These run over all documents at once, or not here.
+            .PathRefs(_) | .Registry(_) | .Semantic(_) => {}
         }
     }
     out

@@ -20,13 +20,11 @@ include = ["**/*.md"]
 # Added to the default ignores (node_modules at any depth, and at the lint root .git,
 # .doclint, target, .venv, dist, build, .obsidian, .trash, ...).
 extend_ignore = []
-# Also skip files ignored by Git (.gitignore, .git/info/exclude, global Git excludes).
-# respect_gitignore = true
+# Files that Git ignores (.gitignore, .git/info/exclude, global Git excludes) are skipped
+# too. Uncomment to lint them.
+# respect_gitignore = false
 # Rules switched off everywhere: rule IDs or ID prefixes such as "LNK".
 ignore_rules = []
-# Accepted findings to hide on every check, relative to the lint root. Create the file
-# first with `doclint check --write-baseline doclint-baseline.txt`, then uncomment.
-# baseline = "doclint-baseline.txt"
 # Custom URL schemes to accept as external links beside http, https, mailto, tel, and ftp.
 # extend_external_schemes = ["app"]
 # Allow missing build outputs. Existing files are still checked.
@@ -53,5 +51,6 @@ test "the starter config is the zero-config default" {
     let p = doclint.config.compile(STARTER_CONFIG, ".")?
     assert p.settings.include_set.patterns == doclint.config.default_include()
     assert p.settings.ignore_set.patterns == doclint.config.default_ignore()
+    assert p.settings.respect_gitignore
     assert p.kinds.is_empty() && p.custom_rules.is_empty()
 }

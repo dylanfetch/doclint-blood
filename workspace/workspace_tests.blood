@@ -32,8 +32,9 @@ priv fn test_policy() -> doclint.config.CompiledPolicy fails { doclint.config.Co
             external_schemes: schemes, reserved_heading_ids: std.BTreeSet.new(), root_link_base: .None,
             generated_targets: test_globs([])?,
             link_fallbacks: doclint.config.LinkFallbacks { extensions: [], index_files: [], aliases: std.BTreeMap.new() },
-            file_url_roots: [], ignore_unmounted_file_urls: [], baseline: .None,
+            file_url_roots: [], ignore_unmounted_file_urls: [],
         },
+        semantic: doclint.config.SemanticSettings { enabled: false, model: .None, max_cost: .None },
         selection: doclint.config.RuleSelection { select: .None, ignore: [] },
         kinds: [], custom_rules: [],
     }
@@ -294,7 +295,7 @@ test "file URLs resolve through mounts at path boundaries" {
 priv fn empty_doc() -> doclint.markdown.ParsedDoc {
     .{
         line_index: .{ starts: [0] }, frontmatter: .Absent, body: doclint.text.range(0, 0), headings: [], anchors: [], raw_html: [],
-        tables: [], links: [], link_destinations: [], wikilinks: [], block_ids: [], code_blocks: [], inline_code: [], claim_units: [],
+        tables: [], block_edges: [], links: [], link_destinations: [], wikilinks: [], block_ids: [], code_blocks: [], inline_code: [], claim_units: [],
     }
 }
 
@@ -319,9 +320,14 @@ test "wikilinks, frontmatter links, and links share one list in source order" {
         let loaded = LoadedDoc { role: .Target, path: test_path("README.md")?, source: "", parsed: doc, links, exceptions: [] }
         let policy = test_policy()?
         assert links_elsewhere(loaded) == [3, 4]
-        assert semantic_peers(ix, policy, loaded, .LinkedPair { targets: .None }) == [.{ link: 3, unit: .None }, .{ link: 4, unit: .None }]
-        assert semantic_peers(ix, policy, loaded, .ClaimCitation { targets: .None }) == [.{ link: 4, unit: .Some(0) }]
-        assert semantic_peers(ix, policy, loaded, .Doc).is_empty()
+        let s = Selection.from_inventory(policy, test_paths(["README.md"])?, [], .None, .NotRequested, [])
+        assert semantic_peers(s, ix, policy, loaded, .LinkedPair { targets: .None }) == [.{ link: 3, unit: .None }, .{ link: 4, unit: .None }]
+        assert semantic_peers(s, ix, policy, loaded, .ClaimCitation { targets: .None }) == [.{ link: 4, unit: .Some(0) }]
+        assert semantic_peers(s, ix, policy, loaded, .Doc).is_empty()
+        // An unchanged document gives only its links to changed ones.
+        s.targets = []
+        s.diff = .Changed(.{ paths: test_paths(["docs/other.md"])? })
+        assert semantic_peers(s, ix, policy, loaded, .LinkedPair { targets: .None }) == [.{ link: 4, unit: .None }]
     }
 }
 
@@ -367,7 +373,7 @@ test "a table row hides exceptions after its last cell" {
 }
 
 test "a registry directory counts as touched when nothing unchanged is left" {
-    let changed: DiffScope = .Changed(.{ paths: test_paths(["a/x.md", "b/new.md", "c/gone.md"])?, submodules: [] })
+    let changed: DiffScope = .Changed(.{ paths: test_paths(["a/x.md", "b/new.md", "c/gone.md"])? })
     let inventory = test_paths(["a/x.md", "a/y.md", "b/new.md"])?
     assert shown(touched_dirs(test_paths(["a/x.md", "b/new.md", "c/gone.md"])?, inventory, changed)) == "b c"
 }
@@ -376,7 +382,7 @@ test "loading fails with the first error in path order" {
     provide { Sources.Listed([]), Paths.Listed([]), std.tasks.PoolTasks } {
         let targets: Vec<doclint.RepoPath> = [test_path("d$i.md")? for i in 10..90]
         let ix = PathIndex.new([], [])
-        let s = Selection { inventory: [], unresolved: [], targets, diff: .NotRequested, frozen_changed: [], registries: std.BTreeMap.new() }
+        let s = Selection { inventory: [], unresolved: [], targets, diff: .NotRequested, frozen_changed: [], changed_documents: [], registries: std.BTreeMap.new(), linking: std.BTreeMap.new() }
         let why = (try LoadedDocs.load(s, ix, test_policy()?)).err()
         assert why == .Some(.Io { path: "d10.md", source: "not listed" })
     }

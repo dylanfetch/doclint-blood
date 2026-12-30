@@ -15,6 +15,8 @@ pub struct Checked {
     pub excused: u64
     /// How many links `settings.ignore_unmounted_file_urls` kept from `LNK003`.
     pub skipped_links: u64
+    /// How many more findings the `ignore_paths` of `path_refs` rules hid.
+    pub exempted_paths: u64
 }
 
 /// What every rule of one run reads.
@@ -34,15 +36,18 @@ priv struct Visit {
     kind: Option<u64>
 }
 
-/// Every built-in and deterministic custom rule, then inline exceptions. Unsorted.
-pub fn check(policy: doclint.config.CompiledPolicy, s: doclint.workspace.Selection, ix: doclint.workspace.PathIndex, docs: doclint.workspace.LoadedDocs) -> Checked needs { doclint.workspace.Paths, doclint.git.Ignores, std.tasks.Tasks } fails { RulesError } {
+/// Every built-in and deterministic custom rule, then inline exceptions. Unsorted. `base` is what the changed
+/// documents held before the change, for the pattern rules limited to new text.
+pub fn check(policy: doclint.config.CompiledPolicy, s: doclint.workspace.Selection, ix: doclint.workspace.PathIndex, docs: doclint.workspace.LoadedDocs, base: Option<Vec<doclint.workspace.BaseText>>) -> Checked needs { doclint.workspace.Paths, doclint.git.Ignores, std.tasks.Tasks } fails { RulesError } {
     let names = suggestable_names(policy, ix, docs)
     defer Names.close(move names)
     let run = Run { policy, ix, docs, names }
     let (findings, skipped_links) = check_builtins(run, s) catch { e => { fail .Workspace(e) } }
-    findings.append_move(check_custom(run, s)?)
+    let checked = check_custom(run, s, base)?
+    let exempted_paths = checked.exempted_paths
+    findings.append_move(move checked.findings)
     let (left, excused) = apply_exceptions(policy, docs, move findings)
-    Checked { findings: left, excused, skipped_links }
+    Checked { findings: left, excused, skipped_links, exempted_paths }
 }
 
 /// Documents one worker takes at a time.

@@ -16,6 +16,8 @@ pub enum RubricError {
     NotATarget(doclint.RepoPath)
     Inapplicable(doclint.RepoPath)
     NoItems { path: doclint.RepoPath, mode: doclint.SemanticMode }
+    /// The rule has no model, or the cache may not be used.
+    Usage(SemanticError)
     /// The documents could not be selected or loaded.
     Workspace(doclint.workspace.WorkspaceError)
 }
@@ -32,6 +34,7 @@ pub fn RubricError.message(e: RubricError) -> str {
         .NotATarget(path) => "case `${path.as_str()}` is not a lint target: it does not exist, is ignored, is outside `settings.include`, or is unchanged since `--diff-base`",
         .Inapplicable(path) => "the rule does not apply to case `${path.as_str()}`; check its `files`, `exclude`, and the kind and scope of the document",
         .NoItems { path, mode } => "case `${path.as_str()}` gives a `${mode.name()}` rule nothing to judge; pick a document the mode assembles an input from",
+        .Usage(source) => source.message.clone(),
         .Workspace(source) => source.message(),
     }
 }

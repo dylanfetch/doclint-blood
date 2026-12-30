@@ -1,0 +1,30 @@
+/// A run never leaves the lint root through a symbolic link.
+namespace doclint.semantic
+
+test "a document or a cache behind a link stops the run" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("confine")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${dir.path()}/root"
+        std.sys.Fs.make_dir_all("$root/docs")?
+        std.sys.write_text("$root/docs/a.md", "A.\n")?
+        std.sys.write_text("${dir.path()}/secret.md", "S.\n")?
+        std.sys.Fs.symlink("docs/a.md", "$root/in.md")?
+        std.sys.Fs.symlink("../secret.md", "$root/out.md")?
+        let docs: Vec<doclint.workspace.LoadedDoc> = [doc_of("docs/a.md", ""), doc_of("in.md", ""), doc_of("out.md", ""), doc_of("gone.md", "")]
+        assert refusal(root, docs, 1).is_empty()
+        assert refusal(root, docs, 2).starts_with("nothing was sent: `out.md` leads to a file outside the lint root")
+        assert refusal(root, docs, 3) == "nothing was sent: cannot tell whether `$root/gone.md` is inside the lint root: No such file or directory (os error 2)"
+
+        require_own_cache(root)?
+        std.sys.Fs.make_dir_all("$root/.doclint")?
+        std.sys.Fs.symlink("../docs", "$root/.doclint/cache")?
+        assert (try require_own_cache(root)).err() == .Some(SemanticError { message: "nothing was sent: `$root/.doclint/cache` is a symbolic link, and the decision cache must not be written through one; remove the link" })
+    }
+}
+
+/// Why a pair of the first document and the one at `linked` is not sent.
+priv fn refusal(root: str, docs: Vec<doclint.workspace.LoadedDoc>, linked: u64) -> str needs { std.sys.Fs } {
+    let pair = Item { input: .LinkedPair { source: 0, linked }, ..item_on(0) }
+    match try require_documents_inside(root, docs, [pair]) { .Ok(_) => "", .Err(e) => e.message.clone() }
+}

@@ -8,6 +8,7 @@ pub fn compile(source: str, lint_root: str) -> CompiledPolicy fails { ConfigErro
     let root = parse_config(source)?
     let settings = root.get("settings") ?? empty
     let custom_rules = compile_rules(root.get("rules") ?? empty)?
+    let semantic = compile_semantic_settings(settings.get("semantic") ?? empty, custom_rules)?
     let universe: Vec<str> = [r.code() for r in doclint.BuiltinRule.values()]
     for r in custom_rules { universe.push(r.header().id.clone()) }
     let kinds: Vec<Kind> = []
@@ -24,6 +25,7 @@ pub fn compile(source: str, lint_root: str) -> CompiledPolicy fails { ConfigErro
     let compiled = compile_settings(settings, lint_root)?
     CompiledPolicy {
         settings: move compiled,
+        semantic,
         selection: compile_selection(settings, universe, "settings")?,
         kinds,
         custom_rules,
@@ -200,15 +202,10 @@ priv fn compile_settings(raw: Node, lint_root: str) -> Settings fails { ConfigEr
     let generated_targets = GlobList.compile(raw.list("generated_targets"), "settings.generated_targets")?
     let link_fallbacks = compile_fallbacks(raw)?
     let exemptions = compile_exemptions(raw, mounts)?
-    let baseline: Option<doclint.RepoPath> = .None
-    if raw.text("baseline") is .Some(b) {
-        require_non_blank(b, "settings.baseline")?
-        baseline = .Some(repo_path(b, "settings.baseline")?)
-    }
     Settings {
         include_set, ignore_set, own_ignores, dir_prune_set, admonition_tab_files, jsx_component_files, external_schemes,
-        root_link_base, generated_targets, link_fallbacks, baseline,
-        respect_gitignore: raw.flag("respect_gitignore", false),
+        root_link_base, generated_targets, link_fallbacks,
+        respect_gitignore: raw.flag("respect_gitignore", true),
         slugger: doclint.SluggerDialect.from_name(raw.text("slugger") ?? "") ?? .Gfm,
         duplicate_heading_slugs: doclint.DuplicateHeadingSlugs.from_name(raw.text("duplicate_heading_slugs") ?? "") ?? .Suffix,
         reserved_heading_ids: set_of(reserved),
@@ -415,4 +412,39 @@ test "each ignore_rules entry keeps its own rules" {
     assert rules.contains("STR001") && !rules.contains("LNK003")
     let left = p.without_ignores([PlacedIgnore { kind: .None, at: 0 }, PlacedIgnore { kind: .Some(0), at: 0 }])
     assert left.selection.ignore.len() == 1 && left.kinds[0].selection.ignore.is_empty()
+}
+
+priv fn compile_error(source: str) -> str {
+    let _ = compile(source, ".") catch { e => return e.message() }
+    ""
+}
+
+test "a rule for new text needs no other expectation" {
+    let p = compile("[[rules.pattern]]\nid = 'strict'\npattern = 'must'\nonly_new_text = true\n", ".")?
+    assert p.custom_rules[0].checks_only_new_text() && !p.whole_tree_settles("strict")
+    let rows = p.rule_summaries()
+    let row = rows.pop()?
+    assert row.summary == "Forbidden pattern `must` in new text" && row.state.message() == "conditional (requires --diff-base)"
+    assert compile_error("[[rules.pattern]]\nid = 'p'\npattern = 'x'\nrequire = true\nonly_new_text = true\n").contains("rules.pattern[0] (`p`).only_new_text: cannot be combined with `require = true`")
+}
+
+test "enabled needs a cap and a model for every rule" {
+    let rule = "[[rules.semantic]]\nid = 'sem'\ncriteria = { true = 'Bad.', false = 'Good.' }\n"
+    for keys in ["", "enabled = false", "model = 'acme/judge'"] {
+        let p = compile("[settings.semantic]\n$keys\n$rule", ".")?
+        let rows = p.rule_summaries()
+        assert !p.semantic.enabled && rows.pop()?.state.message() == "conditional (requires --semantic)"
+    }
+    for (keys, more) in [("max_cost = '0.5'\nmodel = 'acme/judge'", ""), ("max_cost = '0'", "model = 'acme/judge'\n")] {
+        let p = compile("[settings.semantic]\nenabled = true\n$keys\n$rule$more", ".")?
+        let rows = p.rule_summaries()
+        assert p.semantic.enabled && rows.pop()?.state == .On
+    }
+    for (keys, more, needle) in [
+        ("enabled = true\nmodel = 'acme/judge'", "", "settings.semantic.max_cost: `enabled = true` needs a spending cap"),
+        ("enabled = true\nmax_cost = '0.5'", "", "settings.semantic.model: `enabled = true` needs a model for the semantic rule `sem`"),
+        ("model = ' '", "", "settings.semantic.model: "), ("max_cost = '-1'", "", "settings.semantic.max_cost: write a non-negative decimal USD amount"),
+        ("max_cost = 0.5", "", "expected a string"), ("", "model = 'a b'\n", "(`sem`).model: the model ID must be"),
+        ("model = 'copilot/judge'", "", "settings.semantic.model: the model ID matches the subscription"), ("endpoint = 'x'", "", "unknown field `endpoint`"),
+    ] { assert compile_error("[settings.semantic]\n$keys\n$rule$more").contains(needle) }
 }

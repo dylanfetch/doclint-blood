@@ -130,12 +130,15 @@ pub fn first_line(s: view str) -> view str {
     cut(s, 0, if end > 0 && s.byte(end - 1) == '\r' { end - 1 } else { end })
 }
 
-/// First line of `s`, cut to 60 characters, with `…` when anything was left out.
-pub fn excerpt(s: str) -> str {
+/// First line of `s` for a one-line message.
+pub fn excerpt(s: str) -> str { shortened(s, 60) }
+
+/// First line of `s`, cut after `max` characters, with `…` when anything was left out.
+pub fn shortened(s: str, max: u64) -> str {
     let shown = ""
     let count: u64 = 0
     for c in first_line(s).chars() {
-        if count == 60 { break }
+        if count == max { break }
         shown.push_char(c)
         count += 1
     }

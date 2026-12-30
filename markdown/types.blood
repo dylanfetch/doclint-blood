@@ -118,6 +118,9 @@ pub struct ParsedDoc {
     pub anchors: Vec<Anchor>
     pub raw_html: Vec<SourceSpan>
     pub tables: Vec<doclint.text.Range>
+    /// Where a block starts or ends, sorted: paragraphs, headings, quotes, lists and their items,
+    /// table cells, code, raw HTML, footnotes, and thematic breaks.
+    pub block_edges: Vec<u64>
     pub links: Vec<Link>
     pub link_destinations: Vec<doclint.text.Range>
     pub wikilinks: Vec<Wikilink>

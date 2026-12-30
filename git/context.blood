@@ -4,6 +4,8 @@ namespace doclint.git
 
 /// Mode Git records for a submodule, which is one entry at its directory.
 priv const SUBMODULE: str = "160000"
+/// Start of the modes Git records for a regular file.
+priv const REGULAR_FILE: str = "100"
 
 /// Looks for the work tree containing `root`.
 ///
@@ -90,35 +92,76 @@ priv fn untracked(root: str) -> Vec<doclint.RepoPath> needs { std.sys.Process, s
 /// listed. A file staged with an edit and then restored on disk stays listed, because the
 /// index still differs.
 pub fn GitContext.changed_files_since(g: GitContext, base: str) -> ChangedPaths needs { std.sys.Process, std.sys.Fs } fails { GitError } {
-    let options: Vec<str> = ["diff", "--relative", "--raw", "--no-renames", "-z"]
+    let options: Vec<str> = ["diff", "--relative", "--raw", "--no-abbrev", "--no-renames", "-z"]
     let range = range_since(g.root, base)?
     let changed: std.BTreeSet<doclint.RepoPath> = std.BTreeSet.new()
     let submodules: std.BTreeSet<doclint.RepoPath> = std.BTreeSet.new()
+    let blobs: std.BTreeMap<doclint.RepoPath, str> = std.BTreeMap.new()
     for c in TRACKED_COMPARISONS {
         let args = comparison_args(c, range, options, [])
         let stdout = run(g.root, args, .None, [0])?
-        add_changes(args, stdout, mut changed, mut submodules)?
+        add_changes(args, stdout, mut changed, mut submodules, mut blobs)?
     }
     for path in untracked(g.root)? { changed.insert(path.clone()) }
-    ChangedPaths { paths: changed.to_vec_cloned(), submodules: submodules.to_vec_cloned() }
+    ChangedPaths {
+        paths: changed.to_vec_cloned(), submodules: submodules.to_vec_cloned(),
+        base_blobs: [BaseBlob { path: e.0.clone(), id: e.1.clone() } for e in blobs.entries_cloned()],
+    }
 }
 
 /// Reads `--raw -z` records: `:<old mode> <new mode> <old id> <new id> <status>`, then a path.
-priv fn add_changes(args: Vec<str>, stdout: std.bytes.Bytes, mut changed: std.BTreeSet<doclint.RepoPath>, mut submodules: std.BTreeSet<doclint.RepoPath>) fails { GitError } {
+priv fn add_changes(args: Vec<str>, stdout: std.bytes.Bytes, mut changed: std.BTreeSet<doclint.RepoPath>, mut submodules: std.BTreeSet<doclint.RepoPath>, mut blobs: std.BTreeMap<doclint.RepoPath, str>) fails { GitError } {
     let bytes: [u8] = stdout.view_of()
     let records = nul_records(bytes)
     let i: u64 = 0
     while i < records.len() {
         let head = std.text.from_utf8_lossy(bytes[records[i].from..records[i].to])
         let fields = head.split(" ")
-        if !head.starts_with(":") || fields.len() < 2 || i + 1 >= records.len() {
+        if !head.starts_with(":") || fields.len() < 3 || i + 1 >= records.len() {
             fail malformed(args, "a changed path has no mode or no name")
         }
         let path = parse_path(args, bytes[records[i + 1].from..records[i + 1].to])?
-        if (doclint.text.tail(fields[0], 1) == SUBMODULE) != (fields[1] == SUBMODULE) { submodules.insert(path.clone()) }
+        let old = doclint.text.tail(fields[0], 1)
+        if (old == SUBMODULE) != (fields[1] == SUBMODULE) { submodules.insert(path.clone()) }
+        // Without an earlier record nothing before this comparison changed the path, so its older side
+        // is what the merge base has.
+        if old.starts_with(REGULAR_FILE) && !changed.contains(path) { blobs.insert(path.clone(), fields[2].clone()) }
         changed.insert(path.clone())
         i += 2
     }
+}
+
+/// Text of the blobs `ids`, in order; invalid UTF-8 is replaced.
+pub fn GitContext.read_blobs(g: GitContext, ids: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } fails { GitError } {
+    if ids.is_empty() { return [] }
+    let args: Vec<str> = ["cat-file", "--batch"]
+    let wanted = std.bytes.Bytes.new()
+    for id in ids { wanted.push_str("$id\n") }
+    let stdout = run(g.root, args, .Some(wanted), [0])?
+    let batch: [u8] = stdout.view_of()
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for id in ids {
+        let .Some(at) = blob_at(batch, from, id) else { fail malformed(args, "no blob `$id`") }
+        out.push(std.text.from_utf8_lossy(batch[at.from..at.to]))
+        from = at.to + 1
+    }
+    out
+}
+
+/// Where the content of the blob `id` stands in `batch`, which goes on at `from` with
+/// `<id> blob <size>`, a line break, the content, and a line break.
+priv fn blob_at(batch: [u8], from: u64, id: str) -> Option<doclint.text.Range> {
+    let end = from
+    while end < batch.len() && batch[end] != '\n' { end += 1 }
+    if end >= batch.len() { return .None }
+    let header = std.text.from_utf8_lossy(batch[from..end])
+    let shown = doclint.text.strip_prefix(header, "$id blob ") ?? return .None
+    let size = std.num.parse_u64(shown) ?? return .None
+    let start = end + 1
+    // The line break after the content takes one byte more.
+    if batch.len() - start <= size || batch[start + size] != '\n' { return .None }
+    .Some(doclint.text.range(start, start + size))
 }
 
 /// Submodule directories recorded in the index, below the lint root.

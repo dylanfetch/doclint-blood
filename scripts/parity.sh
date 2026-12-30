@@ -9,7 +9,7 @@
 set -eu
 
 # The commit of dylanfetch/doclint that this port matches. Raise it when newer changes are ported.
-REV=ee76b14cd6a7f7eb5b3b58a132fb0cf824d71357
+REV=5ebaf6d8f41baf66eaef35eaa5345c7241141212
 
 cd "$(dirname "$0")/.."
 root=$PWD

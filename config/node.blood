@@ -44,6 +44,7 @@ pub fn parse_config(source: str) -> Node fails { ConfigError } {
         open_table(mut root, path, 0, list, doclint.text.range(from, to), move body)
     }
     let whole = Node { span: doclint.text.range(0, source.len()), val: .Table(move root) }
+    require_supported(whole)?
     check_table(whole, sections(), SCHEMA_ROOT) catch { bad => { fail framed(source, bad) } }
     whole
 }
@@ -208,7 +209,7 @@ priv fn one_of(names: Vec<str>) -> str {
 /// Rust type behind a section, as serde names it in "expected struct …".
 priv fn struct_name(section: str) -> str {
     let names = [
-        ("settings", "RawSettings"), ("kinds", "RawKind"), ("kinds.frontmatter", "RawFrontmatter"),
+        ("settings", "RawSettings"), ("settings.semantic", "RawSemanticSettings"), ("kinds", "RawKind"), ("kinds.frontmatter", "RawFrontmatter"),
         ("kinds.frontmatter.fields", "RawField"), ("kinds.frontmatter.conditionals", "RawConditional"),
         ("rules", "RawRules"), ("rules.pattern", "RawPattern"), ("rules.vocabulary", "RawVocabulary"),
         ("rules.vocabulary.terms", "RawTerm"), ("rules.path_refs", "RawPathRefs"),

@@ -1,0 +1,103 @@
+/// Sentences, and pattern rules with `only_new_text` (ports of `src/rules/custom/sentences.rs` and
+/// `src/rules/tests/new_text.rs`).
+namespace doclint.rules
+
+/// Sentences of the body of `source`.
+priv fn body_sentences(source: str) -> Vec<str> fails { doclint.config.ConfigError } {
+    let doc = doclint.workspace.unlinked(at_path("a.md"), source.clone(), .Target, doclint.config.compile("", ".")?)
+    [s.normalized.clone() for s in sentences_of(body_text(doc), doc)]
+}
+
+test "blocks and punctuation end a sentence" {
+    let cases: Vec<(str, Vec<str>)> = [
+        ("One. Two! Three?\n", ["One.", "Two!", "Three?"]), ("**Never push.** Ask (first.) Then go.\n", ["**Never push.**", "Ask (first.)", "Then go."]),
+        ("Use a tool, e.g. this one, in v1.2 and up...\n", ["Use a tool, e.g. this one, in v1.2 and up..."]),
+        ("# Title\nText\n\nMore\ntext\n", ["Title", "Text", "More text"]),
+        ("- one\n- two\n  - three\n\n1. four\n2. [ ] five. Six\n", ["one", "two", "three", "four", "five.", "Six"]),
+        ("1. loose\n\n2. item\n", ["loose", "item"]),
+        // The same heading in every syntax, and a `#` that belongs to the text.
+        ("## Go on ##\n\nGo on\n---\n\n> Go\n> on\n> ===\n\n# In C#\n", ["Go on", "Go on", "Go on", "In C#"]),
+        ("> quoted\n> text. And\n> more\n", ["quoted text.", "And more"]),
+        ("| a | b. C |\n| - | - |\n| d | `e` |\n", ["a", "b.", "C", "d", "`e`"]),
+        ("```sh\nrun a\nrun b\n```\n", ["```sh", "run a", "run b", "```"]),
+        // Code in a quote is the same code, and keeps a `>` of its own.
+        ("> ```sh\n> run\n>\n> > out\n> ```\n", ["```sh", "run", "> out", "```"]),
+        // Outside a table, its delimiters are text.
+        ("|---|\n", ["|---|"]), ("第一。第二！\n", ["第一。", "第二！"]), ("a\n\n---\n\n...\n", ["a", "---", "..."]),
+    ]
+    for (source, expected) in cases { assert body_sentences(source)? == expected }
+}
+
+test "frontmatter lines end a sentence and ranges point at the text" {
+    let source = "---\na: x\nb: y. Z\n# c\n---\n-  Never *push*. Go.\n\n1. loose\n\n2. item\n\n-\n\nText\n"
+    let doc = doclint.workspace.unlinked(at_path("a.md"), source, .Target, doclint.config.compile("", ".")?)
+    let .Some(yaml) = doc.parsed.frontmatter.yaml() else { assert false; return }
+    let front: Vec<str> = [s.normalized.clone() for s in sentences_of(part_text(doc, yaml), doc)]
+    assert front == ["a: x", "b: y.", "Z", "# c"]
+    // Markers belong to the first sentence, so a match on them alone counts.
+    let body = body_text(doc)
+    assert cuts(body.text, [s.at for s in sentences_of(body, doc)]) == ["-  Never *push*.", "Go.", "1. loose", "2. item", "Text"]
+}
+
+/// What `rule` reports in `new` when the changed document held `old`, one line per finding.
+priv fn since(old: str, new: str, rule: str) -> Vec<doclint.Finding> needs { std.tasks.Tasks } fails { RulesError } {
+    let config = "[settings]\nignore_rules = ['LNK', 'FMT', 'STR']\n[[rules.pattern]]\nid = 'p'\nonly_new_text = true\n$rule\n"
+    let base: Vec<doclint.workspace.BaseText> = [doclint.workspace.BaseText { path: at_path("a.md"), text: old.clone() }]
+    let checked = check_since(config, [("a.md", new.clone())], [], .Some(base))?
+    checked.findings.sort()
+    checked.findings.clone()
+}
+
+/// Location and sentence of each finding.
+priv fn placed(found: Vec<doclint.Finding>) -> Vec<str> {
+    [
+        match f.identity { .TextMatch(text) => "${doclint.format_location(f.file, f.position)} $text", _ => "?" }
+        for f in found
+    ]
+}
+
+test "only new sentences are reported" {
+    provide { std.tasks.PoolTasks } {
+        let rule = "pattern = '(?i)\\b(must|never)\\b'"
+        let old = "# Guide\n\nYou must test. Old text here. You must never\npush alone.\n\n- Never skip.\n- Second.\n"
+        // An edit in the same paragraph, a rewrap, a bullet turned into a numbered item in quotes.
+        assert since(old, "# Guide\n\nYou must test. New text here. You must\nnever push alone.\n\n> 1. Never skip.\n> 2. Third.\n", rule)?.is_empty()
+        // Two matches in one new sentence are one finding, at the first match.
+        let new = "# Guide\n\nYou must test. It must\nnever fail. Old text here.\n\n- Never skip!\n"
+        assert placed(since(old, new, rule)?) == ["a.md:3:19 It must never fail.", "a.md:6:3 Never skip!"]
+        // Without earlier texts the rule does not run.
+        assert lint_texts("[[rules.pattern]]\nid = 'p'\nonly_new_text = true\n$rule\n", [("a.md", new)], [])?.is_empty()
+
+        let skips = "---\nnote: old\nrule: You must ask.\n---\nText. `must`\n\n```sh\nmust run\n```\n\n[x](https://example.com/never/must)\n"
+        assert since("Text.\n", skips, rule)?.is_empty()
+        let all = "$rule\ninclude_frontmatter = true\nexclude_code_blocks = false"
+        assert placed(since("Text.\n", skips, all)?) == ["a.md:3:11 rule: You must ask.", "a.md:8:1 must run"]
+    }
+}
+
+test "a finding shows the match and quotes the sentence around it" {
+    provide { std.tasks.PoolTasks } {
+        let run = "N".repeat(200)
+        let cases: Vec<(str, str, Vec<(Option<str>, str)>)> = [
+            ("must|never", "It must never fail.", [(.Some("must"), "It must never fail.")]),
+            // Each sentence shows its own part of the match, and a known one is not shown.
+            ("end\\. Second", "First end. Second start.", [(.Some("end."), "First end."), (.Some("Second"), "Second start.")]),
+            ("old\\.[\\s>]*Never", "> Keep old.\n> Never skip.", [(.Some("Never"), "Never skip.")]),
+            ("must[\\s>]*never", "> You must\n> never skip.", [(.Some("must never"), "You must never skip.")]),
+            ("Never", "${"é".repeat(150)} Never ${"é".repeat(150)}", [(.Some("Never"), "…${"é".repeat(96)} Never ${"é".repeat(97)}…")]),
+            // A marker is no part of the quoted sentence, and whitespace is nothing to show.
+            ("(?m)^\\* \\[ \\]|  ", "* [ ] later\n\nTwo  spaces", [(.Some("* [ ]"), "later"), (.None, "Two spaces")]),
+            ("\\s+N+", "${"é".repeat(50)}\n$run tail", [(.Some(run.clone()), "…$run…")]),
+        ]
+        for (pattern, text, expected) in cases {
+            for (rule, message) in [("pattern = '$pattern'", "new text matches the forbidden pattern `$pattern`"), ("pattern = '$pattern'\nmessage = 'Mine.'", "Mine")] {
+                let found = since("Keep old.\n", "$text\n", rule)?
+                assert found.len() == expected.len()
+                for i in 0..found.len() {
+                    let matched: Option<str> = match found[i].evidence { .Some(.Matched(shown)) => .Some(shown.clone()), _ => .None }
+                    assert matched == expected[i].0 && found[i].message == "$message: \"${expected[i].1}\""
+                }
+            }
+        }
+    }
+}

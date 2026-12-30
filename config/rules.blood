@@ -28,6 +28,9 @@ pub fn CustomRule.docs(r: CustomRule) -> Option<DocMatcher> {
     }
 }
 
+/// Whether this is a pattern rule with `only_new_text`, which reports nothing without `--diff-base`.
+pub fn CustomRule.checks_only_new_text(r: CustomRule) -> bool { r is .Pattern(x) && x.expectation == .ForbidInNewText }
+
 priv fn compile_header(raw: Node, context: str) -> RuleHeader fails { ConfigError } {
     let id = raw.text("id") ?? ""
     doclint.check_custom_id(id) catch { e => { fail invalid("$context.id", e.message()) } }
@@ -61,8 +64,14 @@ priv fn compile_rule(family: str, raw: Node, move header: RuleHeader, context: s
         let docs = compile_docs(raw, context)?
         let source = raw.text("pattern") ?? ""
         let regex = compile_regex(source, "$context.pattern")?
+        let expectation: PatternExpectation = match (raw.flag("require", false), raw.flag("only_new_text", false)) {
+            (false, false) => .Forbid,
+            (false, true) => .ForbidInNewText,
+            (true, false) => .Require,
+            (true, true) => fail invalid("$context.only_new_text", "cannot be combined with `require = true`, which asks for one match anywhere in the document"),
+        }
         return .Pattern(PatternRule {
-            header: move header, docs, source, regex, require: raw.flag("require", false),
+            header: move header, docs, source, regex, expectation,
             include_frontmatter: raw.flag("include_frontmatter", false),
             exclude_code_blocks: raw.flag("exclude_code_blocks", true),
             exclude_inline_code: raw.flag("exclude_inline_code", true),
@@ -230,6 +239,7 @@ priv fn compile_semantic(raw: Node, move header: RuleHeader, context: str) -> Se
     let when_true = named(criteria.text("true") ?? "", "$context.criteria.true")?
     let when_false = named(criteria.text("false") ?? "", "$context.criteria.false")?
     let docs = compile_docs(raw, context)?
+    let model = compile_model(raw, "$context.model")?
     let mode = doclint.SemanticMode.from_name(raw.text("mode") ?? "") ?? .Doc
     let globs = raw.texts("targets")
     let entity = raw.text("entity_field")
@@ -251,5 +261,34 @@ priv fn compile_semantic(raw: Node, move header: RuleHeader, context: str) -> Se
         .ClaimCitation => .ClaimCitation { targets },
         .SharedEntityPair => .SharedEntityPair { entity_field: entity ?? "" },
     }
-    SemanticRule { header: move header, docs, when_true, when_false, context: move ctx }
+    SemanticRule { header: move header, docs, model, when_true, when_false, context: move ctx }
+}
+
+/// The `model` of a table, checked like the one of `--model`.
+priv fn compile_model(raw: Node, context: str) -> Option<doclint.semantic.ModelId> fails { ConfigError } {
+    let .Some(id) = raw.text("model") else { return .None }
+    .Some(doclint.semantic.ModelId.parse(id) catch { e => fail invalid(context, e.message()) })
+}
+
+/// `[settings.semantic]`. With `enabled` a run needs no flag, so the cap and a model for each of
+/// `rules` must be there.
+priv fn compile_semantic_settings(raw: Node, rules: Vec<CustomRule>) -> SemanticSettings fails { ConfigError } {
+    let max_cost: Option<doclint.semantic.Picodollars> = .None
+    if raw.text("max_cost") is .Some(amount) {
+        max_cost = doclint.semantic.Picodollars.parse_exact(amount)
+        if max_cost.is_none() { fail invalid("settings.semantic.max_cost", "write ${doclint.semantic.MAX_COST_FORMAT}") }
+    }
+    let model = compile_model(raw, "settings.semantic.model")?
+    let enabled = raw.flag("enabled", false)
+    if enabled && max_cost.is_none() {
+        fail invalid("settings.semantic.max_cost", "`enabled = true` needs a spending cap per run in USD, such as `max_cost = \"0.50\"`")
+    }
+    if enabled && model.is_none() {
+        for r in rules {
+            if r is .Semantic(x) && x.model.is_none() {
+                fail invalid("settings.semantic.model", "`enabled = true` needs a model for the semantic rule `${x.header.id}`; set `model` here or in the rule")
+            }
+        }
+    }
+    SemanticSettings { enabled, model, max_cost }
 }

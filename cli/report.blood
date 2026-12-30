@@ -12,11 +12,13 @@ pub fn Verdict.exit(v: Verdict, deny_warnings: bool) -> u8 {
 pub struct CheckReport {
     pub files: u64
     pub findings: Vec<doclint.Finding>
+    /// How many more findings inline exceptions hid.
     pub excused: u64
-    pub baselined: Option<u64>
-    /// Baseline entries that hid nothing although the run could have matched them.
-    pub stale: u64
     pub skipped_links: u64
+    /// How many more findings the `ignore_paths` of `path_refs` rules hid.
+    pub exempted_paths: u64
+    /// Semantic rules that apply to a selected document and were left out only because Tier 3 was off.
+    pub skipped_semantic_rules: u64
     pub semantic: Option<doclint.semantic.Report>
 }
 
@@ -38,9 +40,9 @@ pub fn CheckReport.to_text(r: CheckReport, summary: bool) -> str {
     let errors = r.errors()
     out.push("verdict: ${r.verdict().name()} (${counted(r.files, "file")}, ${counted(errors, "error")}, ${counted(r.findings.len() - errors, "warning")}")
     if r.excused > 0 { out.push(", ${r.excused} excused") }
-    if r.baselined is .Some(n) { out.push(", $n baselined") }
-    if r.stale > 0 { out.push(", ${r.stale} stale") }
     if r.skipped_links > 0 { out.push(", ${counted(r.skipped_links, "link")} skipped") }
+    if r.exempted_paths > 0 { out.push(", ${counted(r.exempted_paths, "path")} exempted") }
+    if r.skipped_semantic_rules > 0 { out.push(", ${counted(r.skipped_semantic_rules, "semantic rule")} skipped") }
     out.push(")\n")
     out
 }
@@ -52,9 +54,9 @@ pub fn CheckReport.to_json(r: CheckReport, summary: bool) -> str {
         ("errors", .Num(errors)), ("warnings", .Num(r.findings.len() - errors)),
     ]
     if r.excused > 0 { m.push(("excused", .Num(r.excused))) }
-    if r.baselined is .Some(n) { m.push(("baselined", .Num(n))) }
-    if r.stale > 0 { m.push(("stale", .Num(r.stale))) }
     if r.skipped_links > 0 { m.push(("skipped_links", .Num(r.skipped_links))) }
+    if r.exempted_paths > 0 { m.push(("exempted_paths", .Num(r.exempted_paths))) }
+    if r.skipped_semantic_rules > 0 { m.push(("skipped_semantic_rules", .Num(r.skipped_semantic_rules))) }
     if r.semantic is .Some(s) { m.push(("semantic", .Raw(s.to_json()))) }
     if !summary {
         let items: Vec<doclint.json.Value> = [finding_json(f) for f in r.findings]
@@ -72,6 +74,11 @@ priv fn finding_json(f: doclint.Finding) -> doclint.json.Value {
     m.push(("message", doclint.json.string(f.message)))
     m.push(("remedy", doclint.json.string(f.remedy)))
     m.push(("identity", doclint.json.string(f.identity.canonical())))
+    match f.evidence {
+        .Some(.Matched(found)) => m.push(("matched", doclint.json.string(found))),
+        .Some(.Score(score)) => m.push(("score", .Raw(doclint.semantic.json_f64(score.get())))),
+        .None => {}
+    }
     .Object(m)
 }
 
@@ -111,21 +118,47 @@ pub fn rules_text(p: doclint.config.CompiledPolicy) -> str {
     out
 }
 
+/// How one run treats a rule, as opposed to how the config enables it.
 @derive(Copy, Eq)
-priv enum Execution { Runs, NeedsDiffBase, NotExecuted }
-
-/// The one gate that `--explain` describes and `check --semantic` executes.
-pub fn semantic_runs(rule: doclint.config.SemanticRule, has_diff_base: bool) -> bool {
-    rule.context.mode() != .Diff || has_diff_base
+priv enum Execution {
+    Runs
+    /// `FRZ001`, semantic `diff` rules, and pattern rules limited to new text have no change evidence to
+    /// judge without `--diff-base`.
+    NeedsDiffBase
+    /// A semantic rule is matched against files but not evaluated while Tier 3 is off.
+    NotExecuted
+    /// A semantic `diff` rule in a run with neither Tier 3 nor `--diff-base`. JSON names only the first
+    /// gate.
+    NotExecutedNorDiffBase
 }
 
-priv fn execution_of(p: doclint.config.CompiledPolicy, row: doclint.config.RuleInfo, semantic: bool, has_diff: bool) -> Execution {
+/// Whether a run evaluates the semantic rules, as `--explain` words it.
+@derive(Copy, Eq)
+priv enum SemanticGate {
+    On
+    /// Neither a flag nor the config turns them on.
+    NotRequested
+    /// `--no-semantic` turns them off.
+    TurnedOff
+}
+
+/// Whether the semantic `rule` has nothing to judge because the run has no diff base.
+priv fn lacks_diff_base(rule: doclint.config.SemanticRule, has_diff_base: bool) -> bool { rule.context.mode() == .Diff && !has_diff_base }
+
+priv fn execution_of(p: doclint.config.CompiledPolicy, row: doclint.config.RuleInfo, gate: SemanticGate, has_diff: bool) -> Execution {
     if row.custom is .Some(i) {
         if p.custom_rules[i] is .Semantic(rule) {
-            return if !semantic { .NotExecuted } else if semantic_runs(rule, has_diff) { .Runs } else { .NeedsDiffBase }
+            let lacks = lacks_diff_base(rule, has_diff)
+            return if gate == .On { if lacks { .NeedsDiffBase } else { .Runs } } else if lacks { .NotExecutedNorDiffBase } else { .NotExecuted }
         }
+        return if !has_diff && p.custom_rules[i].checks_only_new_text() { .NeedsDiffBase } else { .Runs }
     }
     if row.builtin == .Some(.Frz001) && !has_diff { .NeedsDiffBase } else { .Runs }
+}
+
+/// Whether the rule has `ignore_paths`, whose effect only a check can count.
+priv fn exempts_paths(p: doclint.config.CompiledPolicy, row: doclint.config.RuleInfo) -> bool {
+    row.custom is .Some(i) && p.custom_rules[i] is .PathRefs(rule) && !rule.ignore_paths.is_empty()
 }
 
 /// Files a rule runs on: targets it applies to, changed frozen paths for `FRZ001`, or the
@@ -155,7 +188,7 @@ priv fn kind_paths(p: doclint.config.CompiledPolicy, s: doclint.workspace.Select
     out
 }
 
-priv fn explain_json(p: doclint.config.CompiledPolicy, s: doclint.workspace.Selection, list_files: bool, semantic: bool) -> str {
+priv fn explain_json(p: doclint.config.CompiledPolicy, s: doclint.workspace.Selection, list_files: bool, gate: SemanticGate) -> str {
     let kinds: Vec<doclint.json.Value> = []
     let groups = kind_paths(p, s)
     for i in 0..groups.len() {
@@ -172,7 +205,7 @@ priv fn explain_json(p: doclint.config.CompiledPolicy, s: doclint.workspace.Sele
     let rules: Vec<doclint.json.Value> = []
     for row in p.rule_summaries() {
         let m = info_json(row)
-        let how = match execution_of(p, row, semantic, has_diff) { .Runs => "runs", .NeedsDiffBase => "needs_diff_base", .NotExecuted => "not_executed" }
+        let how = match execution_of(p, row, gate, has_diff) { .Runs => "runs", .NeedsDiffBase => "needs_diff_base", .NotExecuted | .NotExecutedNorDiffBase => "not_executed" }
         m.push(("execution", doclint.json.string(how)))
         let paths = subjects(p, s, row)
         m.push(("files", .Num(paths.len())))
@@ -185,7 +218,7 @@ priv fn explain_json(p: doclint.config.CompiledPolicy, s: doclint.workspace.Sele
 
 priv fn push_paths(mut out: str, paths: Vec<doclint.RepoPath>) { for p in paths { out.push("      ${p.as_str()}\n") } }
 
-priv fn explain_text(p: doclint.config.CompiledPolicy, s: doclint.workspace.Selection, list_files: bool, semantic: bool) -> str {
+priv fn explain_text(p: doclint.config.CompiledPolicy, s: doclint.workspace.Selection, list_files: bool, gate: SemanticGate) -> str {
     let out = "targets: ${s.targets.len()} file(s)\n"
     match s.diff {
         .Changed(c) => out.push("diff base: ${c.paths.len()} changed path(s)\n"),
@@ -215,12 +248,15 @@ priv fn explain_text(p: doclint.config.CompiledPolicy, s: doclint.workspace.Sele
         let paths = subjects(p, s, r)
         let frozen = r.builtin == .Some(.Frz001)
         let subject = if frozen { "changed frozen path(s)" } else { "file(s)" }
-        let how = match execution_of(p, r, semantic, has_diff) {
+        let how = match execution_of(p, r, gate, has_diff) {
             .Runs => "runs on ${paths.len()} $subject",
             .NeedsDiffBase => if frozen { "not run without --diff-base" } else { "matches ${paths.len()} $subject; not run without --diff-base" },
-            .NotExecuted => "matches ${paths.len()} $subject; not run without --semantic",
+            .NotExecuted => "matches ${paths.len()} $subject; not run ${if gate == .TurnedOff { "with --no-semantic" } else { "without --semantic" }}",
+            .NotExecutedNorDiffBase =>
+                "matches ${paths.len()} $subject; not run ${if gate == .TurnedOff { "with --no-semantic" } else { "without --semantic and --diff-base" }}",
         }
-        out.push("  ${doclint.text.pad(r.id, ids)}  ${doclint.text.pad(single_line(r.state.message()), states)}  $how\n")
+        let hint = if exempts_paths(p, r) { "; a check counts what `ignore_paths` hides" } else { "" }
+        out.push("  ${doclint.text.pad(r.id, ids)}  ${doclint.text.pad(single_line(r.state.message()), states)}  $how$hint\n")
         if list_files { push_paths(mut out, paths) }
     }
     out

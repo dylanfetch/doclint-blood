@@ -16,13 +16,13 @@ blood build -o ./doclint
 
 `blood test` skips code that no test reaches, so it can pass while `blood check` fails. Run both.
 
-`scripts/parity.sh` compares `./doclint` with the Rust build. It downloads and builds the Rust source, runs its command-line tests on the Blood binary, and then runs both binaries on random input. After you port a newer change from the Rust build, raise `REV` in that script.
+`scripts/parity.sh` compares `./doclint` with the Rust build. It downloads and builds the Rust source, runs its command-line tests on the Blood binary, and then runs both binaries on random input. The semantic checks among these ask a local stand-in for the decision server, so nothing leaves the machine. After you port a newer change from the Rust build, raise `REV` in that script.
 
 ## Design
 
 The commands, messages, and output are those of the Rust build. The inside is written for Blood.
 
-- **A rule can only judge.** `rules.lint` is the whole offline linter. Its `needs` name four services: `Sources` reads a document, `Paths` says what a path is, `Ignores` says whether Git ignores one, and `Tasks` runs work in parallel. A rule that opens a file or starts a program does not compile.
+- **A rule can only judge.** `rules.lint` is the whole offline linter. Its `needs` name four services: `Sources` reads a document, `Paths` says what a path is, `Ignores` says whether Git ignores one, and `Tasks` runs work in parallel. A rule that opens a file or starts a program does not compile. What `only_new_text` compares with, the earlier texts of the changed documents, is handed to `rules.lint` as a value.
 - **One wiring point.** `cli/run.blood` provides the layers that use the disk and Git. Tests provide the `Listed` layers instead, so `rules/lint_tests.blood` lints texts that never touch a disk.
 - **Enums hold the vocabulary.** A variant of `BuiltinRule` carries its tier, scope, and default severity as an attribute, and its comment is the summary users read. `core/derive.blood` builds the rule registry, the config vocabularies, and the schema text from them.
 - **Text is lent.** The helpers in `core/text.blood` and the parts of a `RepoPath` are views. Only what is kept is copied.
@@ -43,12 +43,12 @@ Paths that start with `src/`, here and in the code, name files of the Rust build
 | `workspace/` | `doclint.workspace` | The `Sources` and `Paths` services, the walk, the index, and link resolution | `src/workspace/` |
 | `rules/` | `doclint.rules` | The rules and the linter that runs them | `src/rules/` |
 | `semantic/` | `doclint.semantic` | Checks that ask a model | `src/semantic/` |
-| `cli/` | `doclint.cli` | The commands, their reports, baselines, and `--unused-config` | `src/main.rs`, `src/native.rs`, `src/baseline.rs`, `src/unused_config.rs`, `src/init.rs` |
+| `cli/` | `doclint.cli` | The commands, their reports, and `--unused-config` | `src/main.rs`, `src/native.rs`, `src/unused_config.rs`, `src/init.rs` |
 
 ## Known differences
 
 - **Not ported:** the in-memory Rust library, its WebAssembly adapter, and builds with fewer features.
-- **Command line:** `std.cli` words help and usage errors its own way. It also takes the word after an option as its value even when that word starts with `-`, and accepts an on/off flag that is given twice.
+- **Command line:** `std.cli` words help and usage errors its own way, also in the `error` object that `--format json` prints. It also takes the word after an option as its value even when that word starts with `-`, and accepts an on/off flag that is given twice.
 - **`.gitignore`:** the `walk` package skips a line it cannot read, as Git does. The Rust build stops with an error.
 - **Requests need `sh`, `dd`, `curl`, and `/dev/fd`.** Semantic checks, `models`, and `auth login` stop before sending anything if one is missing. `curl` applies its own certificates and proxy settings.
 - **`--version`** prints the version without a commit.

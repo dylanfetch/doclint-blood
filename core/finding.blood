@@ -1,4 +1,4 @@
-/// Positions, baseline identities, and findings (`src/diagnostic.rs`).
+/// Positions, identities, and findings (`src/diagnostic.rs`).
 namespace doclint
 
 /// Source location. `Document` sorts first and prints nothing; coordinates are 1-based.
@@ -7,26 +7,7 @@ pub enum Position { Document, At { line: u64, col: u64 } }
 
 pub fn Position.at(line: u64, col: u64) -> Position { .At { line, col } }
 
-@derive(Eq)
-pub enum IdentityParseError {
-    UnknownTag(str)
-    WrongArity
-    UnescapedDelimiter
-    InvalidEscape
-    UnknownSemanticMode(str)
-}
-
-pub fn IdentityParseError.message(e: IdentityParseError) -> str {
-    match e {
-        .UnknownTag(tag) => "unknown finding identity tag `$tag`",
-        .WrongArity => "unexpected number of fields in finding identity",
-        .UnescapedDelimiter => "unescaped delimiter character in finding identity",
-        .InvalidEscape => "invalid or non-canonical percent-escape in finding identity",
-        .UnknownSemanticMode(mode) => "unknown semantic mode `$mode` in finding identity",
-    }
-}
-
-/// Baseline identity of a finding, never derived from a line number. Declaration order is
+/// What a finding is about inside its file, never derived from a line number. Declaration order is
 /// the sort order.
 @derive(Eq, Ord)
 pub enum FindingIdentity {
@@ -62,40 +43,8 @@ pub fn FindingIdentity.canonical(id: FindingIdentity) -> str {
     }
 }
 
-pub fn FindingIdentity.parse_canonical(raw: str) -> FindingIdentity fails { IdentityParseError } {
-    let parts = raw.split(":")
-    let tag = parts[0].clone()
-    let count = parts.len() - 1
-    let wanted: u64 = match tag {
-        "doc" => 0,
-        "link" | "heading" | "frontmatter" | "filename_date" | "match" | "path_ref" | "registry" => 1,
-        "generated" => if count == 1 { 1 } else { 2 },
-        "fact" | "semantic" => 2,
-        _ => { fail .UnknownTag(tag) }
-    }
-    if count != wanted { fail .WrongArity }
-    if count == 0 { return .Document }
-    if tag == "semantic" {
-        let .Some(mode) = SemanticMode.from_name(parts[1]) else { fail .UnknownSemanticMode(parts[1].clone()) }
-        return .SemanticItem { mode, subject: decode_component(parts[2])? }
-    }
-    let first = decode_component(parts[1])?
-    let second: Option<str> = if count == 2 { .Some(decode_component(parts[2])?) } else { .None }
-    match tag {
-        "link" => .LinkTarget(first),
-        "heading" => .Heading(first),
-        "frontmatter" => .FrontmatterField(first),
-        "filename_date" => .FilenameDate(first),
-        "match" => .TextMatch(first),
-        "path_ref" => .PathRef(first),
-        "generated" => .GeneratedBlock { marker: first, item: second },
-        "fact" => .FactEdge { relation: first, target: second ?? "" },
-        _ => .RegistryEntry(first),
-    }
-}
-
-/// Escapes the delimiters of baseline records (`%`, `:`, `|`, CR, LF, NUL).
-pub fn encode_component(raw: str) -> str {
+/// Escapes the reserved characters of identities (`%`, `:`, `|`, CR, LF, NUL).
+priv fn encode_component(raw: str) -> str {
     let out = std.text.with_capacity(raw.len())
     for c in raw.chars() {
         match c {
@@ -111,28 +60,22 @@ pub fn encode_component(raw: str) -> str {
     out
 }
 
-/// Inverse of `encode_component`; accepts only the exact spelling it emits.
-pub fn decode_component(encoded: str) -> str fails { IdentityParseError } {
-    let out = std.text.with_capacity(encoded.len())
-    let i: u64 = 0
-    while i < encoded.len() {
-        let d = std.text.decode_char(encoded, i)
-        if d.c == ':' || d.c == '|' || d.c == '\r' || d.c == '\n' || d.c == '\0' { fail .UnescapedDelimiter }
-        if d.c == '%' {
-            if std.text.matches_at(encoded, i, "%25") { out.push("%") }
-            else if std.text.matches_at(encoded, i, "%3A") { out.push(":") }
-            else if std.text.matches_at(encoded, i, "%7C") { out.push("|") }
-            else if std.text.matches_at(encoded, i, "%0D") { out.push("\r") }
-            else if std.text.matches_at(encoded, i, "%0A") { out.push("\n") }
-            else if std.text.matches_at(encoded, i, "%00") { out.push("\0") }
-            else { fail .InvalidEscape }
-            i += 3
-        } else {
-            out.push_scalar(d.c)
-            i += d.len
-        }
-    }
-    out
+/// What made a rule report a finding, shown beside its message whatever the message says. It is no
+/// part of the identity.
+@derive(Eq, Ord)
+pub enum Evidence {
+    /// Text of the reported sentence that a pattern matched, on one line.
+    Matched(str)
+    /// Decision score of a semantic finding.
+    Score(doclint.semantic.Score)
+}
+
+/// `message` with `detail` after it. A detail starts with the punctuation that joins it, so a full
+/// stop or colon that ends the message is dropped.
+pub fn with_detail(message: str, detail: str) -> str {
+    if detail.is_empty() { return message.clone() }
+    let end = std.text.rskip_bytes(message, message.len()) { b => b == '.' || b == ':' || b == ' ' }
+    "${text.cut(message, 0, end)}$detail"
 }
 
 /// One diagnostic. Field order is not the sort order; see `Finding.cmp`.
@@ -145,6 +88,7 @@ pub struct Finding {
     pub message: str
     pub remedy: str
     pub identity: FindingIdentity = .Document
+    pub evidence: Option<Evidence> = .None
 }
 
 impl std.Ord for Finding {
@@ -161,7 +105,9 @@ impl std.Ord for Finding {
         if o != .Equal { return o }
         let o = std.text.cmp(a.message, b.message)
         if o != .Equal { return o }
-        std.text.cmp(a.remedy, b.remedy)
+        let o = std.text.cmp(a.remedy, b.remedy)
+        if o != .Equal { return o }
+        a.evidence.cmp(b.evidence)
     }
     fn unordered(_f: Finding) -> bool { false }
 }
@@ -172,18 +118,22 @@ pub fn format_location(file: RepoPath, position: Position) -> str {
 }
 
 pub fn Finding.format_text(f: Finding) -> str {
-    "${f.severity.name()}[${f.code.code()}] ${format_location(f.file, f.position)}: ${f.message}\n  remedy: ${f.remedy}"
+    let evidence = match f.evidence {
+        .Some(.Matched(found)) => "\n  matched: ${text.excerpt(found)}",
+        .Some(.Score(score)) => "\n  score: ${score.text()}",
+        .None => "",
+    }
+    "${f.severity.name()}[${f.code.code()}] ${format_location(f.file, f.position)}: ${f.message}$evidence\n  remedy: ${f.remedy}"
 }
 
-test "identities round trip and reject loose spellings" {
-    let ids: Vec<FindingIdentity> = [
-        .Document, .LinkTarget("a:b|c%\n"), .GeneratedBlock { marker: "m", item: .Some("x:y") },
-        .SemanticItem { mode: .LinkedPair, subject: "docs/a.md" },
-    ]
-    for id in ids { assert FindingIdentity.parse_canonical(id.canonical())? == id }
-    assert (try FindingIdentity.parse_canonical("link:%3a")) == .Err(.InvalidEscape)
-    assert (try FindingIdentity.parse_canonical("doc:x")) == .Err(.WrongArity)
-    assert (try FindingIdentity.parse_canonical("nope:x")) == .Err(.UnknownTag("nope"))
+test "identities escape what separates their parts" {
+    assert (FindingIdentity.LinkTarget("a|b:c%3A%\n\r\0")).canonical() == "link:a%7Cb%3Ac%253A%25%0A%0D%00"
+    assert (FindingIdentity.GeneratedBlock { marker: "m", item: .Some("x:y") }).canonical() == "generated:m:x%3Ay"
+    assert (FindingIdentity.SemanticItem { mode: .LinkedPair, subject: "docs/a.md" }).canonical() == "semantic:linked_pair:docs/a.md"
+}
+
+test "a detail replaces the punctuation a message ends in" {
+    assert with_detail("A new rule. ", ": \"x\"") == "A new rule: \"x\"" && with_detail("Kept.", "") == "Kept."
 }
 
 test "findings print like the Rust build" {
@@ -192,4 +142,6 @@ test "findings print like the Rust build" {
         position: Position.at(3, 7), message: "missing", remedy: "fix it",
     }
     assert f.format_text() == "error[LNK001] docs/a.md:3:7: missing\n  remedy: fix it"
+    f.evidence = .Some(.Matched("x".repeat(61)))
+    assert f.format_text().contains(": missing\n  matched: ${"x".repeat(60)}…\n  remedy: ")
 }

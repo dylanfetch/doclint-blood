@@ -68,15 +68,15 @@ test "a required pattern must match outside skipped text" {
     let doc = plain_doc("a.md", "`Owner: me`\n")
     doc.parsed.inline_code = [span_of(doc.source, "`Owner: me`", 1)]
     let rule = doclint.config.PatternRule {
-        header: rule_header("owner"), docs: every_doc(), source: "Owner:", regex: compiled("Owner:")?, require: true, include_frontmatter: false,
+        header: rule_header("owner"), docs: every_doc(), source: "Owner:", regex: compiled("Owner:")?, expectation: .Require, include_frontmatter: false,
         exclude_code_blocks: true, exclude_inline_code: true, exclude_urls: false,
     }
     let out: Vec<doclint.Finding> = []
-    check_pattern(rule, doc, mut out)
+    check_pattern(rule, doc, .None, mut out)
     assert shown(out) == ["owner - match:Owner%3A: nothing in the document matches the required pattern `Owner:` => add text that matches `Owner:`"]
     rule.exclude_inline_code = false
     out.clear()
-    check_pattern(rule, doc, mut out)
+    check_pattern(rule, doc, .None, mut out)
     assert out.is_empty()
 }
 
